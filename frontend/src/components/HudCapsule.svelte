@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy } from 'svelte';
+  import Icon from './Icon.svelte';
   import { splitEndpoint, type CastMode, type CastStatus } from '../lib/protocol';
 
   export let status: CastStatus = 'idle';
@@ -114,34 +115,7 @@
               >{/if}
           </span>
           <span class="copy-icon" aria-hidden="true">
-            {#if copied}
-              <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-                <path
-                  d="M2.2 6.4L4.7 8.9L9.8 3.3"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            {:else}
-              <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-                <rect
-                  x="4"
-                  y="4"
-                  width="6.2"
-                  height="6.2"
-                  rx="1.2"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                />
-                <path
-                  d="M8 4V2.9C8 2.3 7.5 1.8 6.9 1.8H2.9C2.3 1.8 1.8 2.3 1.8 2.9V6.9C1.8 7.5 2.3 8 2.9 8H4"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                />
-              </svg>
-            {/if}
+            <Icon name={copied ? 'check' : 'copy'} size={12} strokeWidth={copied ? 2.2 : 1.9} />
           </span>
         </button>
       {/if}
@@ -232,25 +206,7 @@
         class="util-btn"
         on:click={() => dispatch('toggleFullscreen')}
       >
-        <svg viewBox="0 0 14 14" width="13" height="13" fill="none" aria-hidden="true">
-          {#if fullscreen}
-            <path
-              d="M5 1.8V5H1.8M9 1.8V5H12.2M5 12.2V9H1.8M9 12.2V9H12.2"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          {:else}
-            <path
-              d="M1.8 5V1.8H5M12.2 5V1.8H9M1.8 9V12.2H5M12.2 9V12.2H9"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          {/if}
-        </svg>
+        <Icon name={fullscreen ? 'minimize' : 'maximize'} size={13} strokeWidth={2} />
         <span>{fullscreen ? 'Exit' : 'Full'}</span>
       </button>
 
@@ -262,14 +218,7 @@
         aria-expanded={logOpen}
         on:click={() => dispatch('toggleLog')}
       >
-        <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
-          <path
-            d="M2.2 3.5H11.8M2.2 7H9.2M2.2 10.5H10.6"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linecap="round"
-          />
-        </svg>
+        <Icon name="terminal" size={13} strokeWidth={2} />
         <span>Log</span>
         {#if !logOpen && logUnreadLevel !== 'none'}
           <span
@@ -288,15 +237,9 @@
         aria-expanded={settingsOpen}
         on:click={() => dispatch('toggleSettings')}
       >
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="2.3" stroke="currentColor" stroke-width="1.35" />
-          <path
-            d="M8 1.9V3.3M8 12.7V14.1M1.9 8H3.3M12.7 8H14.1M3.7 3.7L4.7 4.7M11.3 11.3L12.3 12.3M12.3 3.7L11.3 4.7M4.7 11.3L3.7 12.3"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linecap="round"
-          />
-        </svg>
+        <span class="gear-icon" aria-hidden="true">
+          <Icon name="settings" size={15} strokeWidth={1.9} />
+        </span>
       </button>
     </div>
   </div>
@@ -721,8 +664,11 @@
     color: var(--ink-primary);
   }
 
-  .gear-btn svg {
-    transition: transform 220ms var(--ease-expo);
+  .gear-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 240ms var(--ease-expo);
   }
 
   .gear-btn.open {
@@ -730,8 +676,8 @@
     background: var(--accent-cyan-soft);
   }
 
-  .gear-btn.open svg {
-    transform: rotate(45deg);
+  .gear-btn.open .gear-icon {
+    transform: rotate(30deg);
   }
 
   .log-btn {

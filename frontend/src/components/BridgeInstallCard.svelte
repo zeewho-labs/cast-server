@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy } from 'svelte';
+  import Icon from './Icon.svelte';
   import {
     BRIDGE_TARGETS,
     copyTextToClipboard,
@@ -67,34 +68,7 @@
     <span class="cmd-prompt">{target.prompt}</span>
     <span class="cmd-text">{target.command}</span>
     <span class="cmd-copy" aria-hidden="true">
-      {#if copied}
-        <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-          <path
-            d="M2.2 6.4L4.7 8.9L9.8 3.3"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      {:else}
-        <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-          <rect
-            x="4"
-            y="4"
-            width="6.2"
-            height="6.2"
-            rx="1.2"
-            stroke="currentColor"
-            stroke-width="1.2"
-          />
-          <path
-            d="M8 4V2.9C8 2.3 7.5 1.8 6.9 1.8H2.9C2.3 1.8 1.8 2.3 1.8 2.9V6.9C1.8 7.5 2.3 8 2.9 8H4"
-            stroke="currentColor"
-            stroke-width="1.2"
-          />
-        </svg>
-      {/if}
+      <Icon name={copied ? 'check' : 'copy'} size={12} strokeWidth={copied ? 2.2 : 1.9} />
     </span>
   </button>
 
@@ -107,15 +81,7 @@
       rel="noopener noreferrer"
       download={target.filename}
     >
-      <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-        <path
-          d="M6 1.8V7.8M6 7.8L3.4 5.2M6 7.8L8.6 5.2M2.2 9.8H9.8"
-          stroke="currentColor"
-          stroke-width="1.45"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <Icon name="download" size={13} strokeWidth={2.2} />
       <span>Download</span>
     </a>
 
@@ -124,15 +90,7 @@
       class="retry-inline"
       on:click={() => dispatch('retry')}
     >
-      <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-        <path
-          d="M9.8 6A3.8 3.8 0 1 1 8.7 3.3M9.8 2.2V4.1H7.9"
-          stroke="currentColor"
-          stroke-width="1.3"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+      <Icon name="retry" size={12} strokeWidth={2.1} />
       <span>Retry</span>
     </button>
   </div>

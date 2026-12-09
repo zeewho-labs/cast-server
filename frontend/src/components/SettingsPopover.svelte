@@ -1,7 +1,10 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy, onMount } from 'svelte';
+  import Icon from './Icon.svelte';
+  import { persistBridgeUrl } from '../lib/castClient';
   import {
     isValidClientHost,
+    normalizeBridgeUrl,
     type CastMode,
     type NetIfaceInfo,
   } from '../lib/protocol';
@@ -29,7 +32,9 @@
     commitWifiSsid: { value: string };
     wifiPassChange: { value: string };
     commitWifiPass: { value: string };
+    portDraftChange: { probePort: number };
     commitPort: { probePort: number };
+    maxDraftChange: { maxStreamMb: number };
     commitMaxMb: { maxStreamMb: number };
     commitBridge: { address: string };
     invalidIp: void;
@@ -46,6 +51,8 @@
   let lastCommittedClient = clientIp;
   let lastCommittedSsid = wifiSsid;
   let lastCommittedPass = wifiPassword;
+  let lastCommittedPort = probePort;
+  let lastCommittedMax = maxStreamMb;
   let skipNextBlur = false;
   let invalidIpFlash = false;
 
@@ -138,14 +145,33 @@
     dispatch('commitWifiPass', { value: '' });
   }
 
+  function onPortInput(ev: Event): void {
+    const val = (ev.currentTarget as HTMLInputElement).value;
+    portDraft = val;
+    const parsed = Number.parseInt(val, 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 65535) {
+      dispatch('portDraftChange', { probePort: parsed });
+    }
+  }
+
   function commitPort(): void {
     const parsed = Number.parseInt(portDraft, 10);
     if (!Number.isFinite(parsed) || parsed < 1 || parsed > 65535) {
       portDraft = String(probePort);
       return;
     }
-    if (parsed !== probePort) {
+    if (parsed !== lastCommittedPort) {
+      lastCommittedPort = parsed;
       dispatch('commitPort', { probePort: parsed });
+    }
+  }
+
+  function onMaxInput(ev: Event): void {
+    const val = (ev.currentTarget as HTMLInputElement).value;
+    maxDraft = val;
+    const parsed = Number.parseInt(val, 10);
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100000) {
+      dispatch('maxDraftChange', { maxStreamMb: parsed });
     }
   }
 
@@ -155,7 +181,8 @@
       maxDraft = String(maxStreamMb);
       return;
     }
-    if (parsed !== maxStreamMb) {
+    if (parsed !== lastCommittedMax) {
+      lastCommittedMax = parsed;
       dispatch('commitMaxMb', { maxStreamMb: parsed });
     }
   }
@@ -167,6 +194,23 @@
     }
     dispatch('commitBridge', { address: trimmed });
   }
+
+  function handleBeforeUnload(): void {
+    if (bridgeFocused) {
+      const trimmed = bridgeDraft.trim();
+      if (trimmed !== bridgeAddress) {
+        persistBridgeUrl(trimmed ? normalizeBridgeUrl(trimmed) : '');
+      }
+    }
+  }
+
+  onMount(() => {
+    window.addEventListener('beforeunload', handleBeforeUnload);
+  });
+
+  onDestroy(() => {
+    window.removeEventListener('beforeunload', handleBeforeUnload);
+  });
 
   function handleBlur(commitFn: () => void): void {
     if (skipNextBlur) {
@@ -217,14 +261,7 @@
             aria-label="Clear"
             on:click={clearClient}
           >
-            <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-              <path
-                d="M3 3L9 9M9 3L3 9"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-              />
-            </svg>
+            <Icon name="close" size={10} strokeWidth={2.2} />
           </button>
         {/if}
       </div>
@@ -251,15 +288,7 @@
           {/each}
         </select>
         <span class="select-chevron" aria-hidden="true">
-          <svg viewBox="0 0 10 10" width="10" height="10" fill="none">
-            <path
-              d="M2.2 3.8L5 6.6L7.8 3.8"
-              stroke="currentColor"
-              stroke-width="1.35"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
+          <Icon name="chevron-down" size={12} strokeWidth={2} />
         </span>
       </div>
 
@@ -286,19 +315,12 @@
             aria-label="Clear"
             on:click={clearSsid}
           >
-            <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-              <path
-                d="M3 3L9 9M9 3L3 9"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-              />
-            </svg>
+            <Icon name="close" size={10} strokeWidth={2.2} />
           </button>
         {/if}
       </div>
 
-      <!-- Row 3: Pass (always enabled, memory-only) -->
+      <!-- Row 4: Pass (always enabled) -->
       <label class="row-label" for="pop-wifi-pass">Pass</label>
       <div class="input-wrap">
         <input
@@ -321,14 +343,7 @@
             aria-label="Clear"
             on:click={clearPass}
           >
-            <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-              <path
-                d="M3 3L9 9M9 3L3 9"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-              />
-            </svg>
+            <Icon name="close" size={10} strokeWidth={2.2} />
           </button>
         {/if}
         <button
@@ -339,26 +354,11 @@
           aria-pressed={showPass}
           on:click={() => (showPass = !showPass)}
         >
-          <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
-            <path
-              d="M1.4 7C2.6 4.7 4.6 3.5 7 3.5C9.4 3.5 11.4 4.7 12.6 7C11.4 9.3 9.4 10.5 7 10.5C4.6 10.5 2.6 9.3 1.4 7Z"
-              stroke="currentColor"
-              stroke-width="1.25"
-            />
-            <circle cx="7" cy="7" r="1.6" stroke="currentColor" stroke-width="1.25" />
-            {#if !showPass}
-              <path
-                d="M2.4 11.6L11.6 2.4"
-                stroke="currentColor"
-                stroke-width="1.25"
-                stroke-linecap="round"
-              />
-            {/if}
-          </svg>
+          <Icon name={showPass ? 'eye' : 'eye-off'} size={13} strokeWidth={1.9} />
         </button>
       </div>
 
-      <!-- Row 4: Port -->
+      <!-- Row 5: Port -->
       <label class="row-label" for="pop-port">Port</label>
       <div class="input-wrap" class:disabled={netLocked}>
         <input
@@ -369,8 +369,12 @@
           max="65535"
           inputmode="numeric"
           disabled={netLocked}
-          bind:value={portDraft}
-          on:focus={() => (portFocused = true)}
+          value={portDraft}
+          on:focus={() => {
+            portFocused = true;
+            lastCommittedPort = probePort;
+          }}
+          on:input={onPortInput}
           on:blur={() => {
             portFocused = false;
             handleBlur(commitPort);
@@ -379,7 +383,7 @@
         />
       </div>
 
-      <!-- Row 5: Max MB -->
+      <!-- Row 6: Max MB -->
       <label class="row-label" for="pop-max">Max</label>
       <div class="input-wrap" class:disabled={netLocked}>
         <input
@@ -390,8 +394,12 @@
           max="100000"
           inputmode="numeric"
           disabled={netLocked}
-          bind:value={maxDraft}
-          on:focus={() => (maxFocused = true)}
+          value={maxDraft}
+          on:focus={() => {
+            maxFocused = true;
+            lastCommittedMax = maxStreamMb;
+          }}
+          on:input={onMaxInput}
           on:blur={() => {
             maxFocused = false;
             handleBlur(commitMax);
@@ -401,7 +409,7 @@
         <span class="unit-suffix mono">MB</span>
       </div>
 
-      <!-- Row 6: Bridge -->
+      <!-- Row 7: Bridge -->
       <label class="row-label" for="pop-bridge">Bridge</label>
       <div class="input-wrap">
         <input
@@ -428,15 +436,7 @@
             download={downloadFilename}
             aria-label="Download"
           >
-            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-              <path
-                d="M6 1.8V7.8M6 7.8L3.4 5.2M6 7.8L8.6 5.2M2.2 9.8H9.8"
-                stroke="currentColor"
-                stroke-width="1.35"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <Icon name="download" size={12} strokeWidth={2.1} />
           </a>
         {/if}
         <span class="bridge-dot" class:online={bridgeOnline} />

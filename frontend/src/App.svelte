@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import CastStage from './components/CastStage.svelte';
   import HudCapsule from './components/HudCapsule.svelte';
+  import Icon from './components/Icon.svelte';
   import LogDrawer from './components/LogDrawer.svelte';
   import SettingsPopover from './components/SettingsPopover.svelte';
   import {
@@ -10,28 +11,33 @@
     refineMacPlatform,
     type PlatformId,
   } from './lib/bridgeInstall';
-  import {
-    CastClient,
-    isStaticHostingOrigin,
-    loadSavedWifiSsid,
-    persistWifiSsid,
-  } from './lib/castClient';
+  import { CastClient, isStaticHostingOrigin } from './lib/castClient';
   import {
     buildOfficialQRPayload,
+    isValidClientHost,
     type CastMode,
     type CastStatus,
     type LogEntry,
     type NetIfaceInfo,
     type ServerStateMsg,
   } from './lib/protocol';
+  import {
+    loadUserPrefs,
+    patchUserPrefs,
+    type LogFilter,
+    type UserPrefs,
+  } from './lib/userPrefs';
 
   let rootEl: HTMLDivElement | null = null;
   let client: CastClient | null = null;
 
-  let mode: CastMode = isStaticHostingOrigin() ? 'demo' : 'hu';
-  let userSelectedMode = false;
-  let platformId: PlatformId = detectDefaultPlatform();
-  let userPickedPlatform = false;
+  let savedPrefs: UserPrefs = loadUserPrefs();
+
+  let mode: CastMode =
+    savedPrefs.mode ?? (isStaticHostingOrigin() ? 'demo' : 'hu');
+  let userSelectedMode = savedPrefs.mode !== undefined;
+  let platformId: PlatformId = savedPrefs.platformId ?? detectDefaultPlatform();
+  let userPickedPlatform = savedPrefs.platformId !== undefined;
   let bridgeOnline = false;
   let serverRunning = false;
   let serverMode: 'hu' | 'loopback' = 'hu';
@@ -47,28 +53,34 @@
   let serviceName = 'EasyConn';
   let mdnsActive = false;
   let endpoint = '';
-  let probePort = 10930;
+  let probePort = savedPrefs.probePort ?? 10930;
   let probeShifted = false;
-  let maxStreamMb = 512;
-  let clientIp = '';
-  let dialBind = '';
+  let maxStreamMb = savedPrefs.maxStreamMb ?? 512;
+  let clientIp = savedPrefs.clientIp ?? '';
+  let dialBind = savedPrefs.dialBind ?? '';
   let interfaces: NetIfaceInfo[] = [];
   let bridgeAddress = '127.0.0.1:8080';
 
   // Bridge Log Drawer state (closed by default, capped at 300 entries)
   let logOpen = false;
+  let logFilter: LogFilter = savedPrefs.logFilter ?? 'all';
   let logEntries: LogEntry[] = [];
   let logUnreadLevel: 'none' | 'warn' | 'error' = 'none';
 
-  // Official ZEEHO SSID Link QR state (wifiPassword is memory-only, never persisted)
-  let wifiSsid = loadSavedWifiSsid();
-  let wifiPassword = '';
+  // Official ZEEHO SSID Link QR state (persisted locally across reloads)
+  let wifiSsid = savedPrefs.wifiSsid ?? '';
+  let wifiPassword = savedPrefs.wifiPassword ?? '';
   let qrMac = '02:00:00:00:00:01';
   let serverWifiSsid = '';
   let serverQrPayload = '';
-  let localPassEdited = false;
-  let pushedSavedSsid = false;
+  let localPassEdited = wifiPassword.length > 0;
+  let syncedPrefsForConnection = false;
+  let lastServerPhoneHost: string | null = null;
   let ssidSyncTimer: number | null = null;
+
+  function updatePrefs(patch: Partial<UserPrefs>): void {
+    savedPrefs = patchUserPrefs(patch);
+  }
 
   // Throttled formatted telemetry strings (updated <=5Hz only when changed)
   let fpsText = '--';
@@ -126,16 +138,10 @@
     serviceName = state.serviceName || 'EasyConn';
     mdnsActive = Boolean(state.mdnsActive);
     endpoint = state.endpoint || '';
-    probePort = state.probePort || state.config?.probePort || 10930;
     probeShifted = Boolean(state.probeShifted);
 
     if (state.qrMac) {
       qrMac = state.qrMac;
-    }
-    if (typeof state.dialBind === 'string') {
-      dialBind = state.dialBind;
-    } else if (typeof state.config?.dialBind === 'string') {
-      dialBind = state.config.dialBind;
     }
     if (Array.isArray(state.interfaces)) {
       interfaces = state.interfaces;
@@ -143,35 +149,129 @@
     serverWifiSsid = state.wifiSsid || '';
     serverQrPayload = state.qrPayload || '';
 
+    const serverDialBind =
+      typeof state.dialBind === 'string'
+        ? state.dialBind
+        : typeof state.config?.dialBind === 'string'
+          ? state.config.dialBind
+          : '';
+
+    let pendingPatch: {
+      probePort?: number;
+      dialBind?: string;
+      maxStreamMb?: number;
+      wifiSsid?: string;
+      wifiPassword?: string;
+    } | null = null;
+
+    if (!syncedPrefsForConnection && bridgeOnline) {
+      syncedPrefsForConnection = true;
+      const patch: {
+        probePort?: number;
+        dialBind?: string;
+        maxStreamMb?: number;
+        wifiSsid?: string;
+        wifiPassword?: string;
+      } = {};
+
+      const savedSsid = savedPrefs.wifiSsid?.trim() ?? '';
+      if (savedSsid && savedSsid !== serverWifiSsid.trim()) {
+        patch.wifiSsid = savedSsid;
+      }
+      if (savedPrefs.wifiPassword) {
+        patch.wifiPassword = savedPrefs.wifiPassword;
+      }
+      if (
+        savedPrefs.maxStreamMb !== undefined &&
+        state.config?.maxStreamMb !== savedPrefs.maxStreamMb
+      ) {
+        patch.maxStreamMb = savedPrefs.maxStreamMb;
+      }
+      if (state.status !== 'streaming') {
+        const serverCfgPort = state.config?.probePort ?? state.probePort;
+        if (
+          savedPrefs.probePort !== undefined &&
+          serverCfgPort !== savedPrefs.probePort
+        ) {
+          patch.probePort = savedPrefs.probePort;
+        }
+        if (
+          savedPrefs.dialBind &&
+          savedPrefs.dialBind !== serverDialBind &&
+          Array.isArray(state.interfaces) &&
+          state.interfaces.some(
+            (i) => i.ip === savedPrefs.dialBind || i.name === savedPrefs.dialBind
+          )
+        ) {
+          patch.dialBind = savedPrefs.dialBind;
+        }
+      }
+
+      if (Object.keys(patch).length > 0) {
+        pendingPatch = patch;
+        client?.patchConfig(patch);
+      }
+      if (
+        state.status !== 'streaming' &&
+        (savedPrefs.mode === 'hu' || savedPrefs.mode === 'loopback') &&
+        state.mode !== savedPrefs.mode
+      ) {
+        client?.setBridgeMode(savedPrefs.mode);
+      }
+    }
+
+    if (pendingPatch?.probePort === undefined) {
+      probePort = state.probePort || state.config?.probePort || 10930;
+    }
+    if (pendingPatch?.dialBind === undefined) {
+      if (serverDialBind || !savedPrefs.dialBind) {
+        dialBind = serverDialBind;
+      }
+    }
+
     const activeEl = document.activeElement;
     if (state.config) {
-      if (state.config.maxStreamMb !== undefined) {
+      if (
+        pendingPatch?.maxStreamMb === undefined &&
+        state.config.maxStreamMb !== undefined
+      ) {
         maxStreamMb = state.config.maxStreamMb;
       }
-      const editingClientIp =
-        activeEl?.id === 'standby-client-ip' || activeEl?.id === 'pop-client-ip';
-      if (!editingClientIp && typeof state.config.phoneHost === 'string') {
-        clientIp = state.config.phoneHost;
+      if (state.mode === 'hu' && typeof state.config.phoneHost === 'string') {
+        const serverPhone = state.config.phoneHost;
+        const editingClientIp =
+          activeEl?.id === 'standby-client-ip' || activeEl?.id === 'pop-client-ip';
+        if (!editingClientIp) {
+          if (lastServerPhoneHost === null) {
+            if (!savedPrefs.clientIp && serverPhone) {
+              clientIp = serverPhone;
+            }
+          } else if (serverPhone !== lastServerPhoneHost) {
+            clientIp = serverPhone;
+            updatePrefs({ clientIp: serverPhone || undefined });
+          }
+        }
+        lastServerPhoneHost = serverPhone;
       }
     }
 
     const editingSsid =
       activeEl?.id === 'standby-wifi-ssid' || activeEl?.id === 'pop-wifi-ssid';
-    if (
-      (state.wifiSsidSource === 'auto' || state.wifiSsidSource === 'manual') &&
-      state.wifiSsid
-    ) {
-      if (!editingSsid) {
+    if (!editingSsid && pendingPatch?.wifiSsid === undefined) {
+      if (state.wifiSsidSource === 'manual' && state.wifiSsid) {
         wifiSsid = state.wifiSsid;
-        persistWifiSsid(state.wifiSsid);
         if (!wifiPassword) {
           localPassEdited = false;
         }
-      }
-    } else if (state.wifiSsidSource === 'empty') {
-      if (!pushedSavedSsid && wifiSsid.trim().length > 0 && bridgeOnline) {
-        pushedSavedSsid = true;
-        client?.patchConfig({ wifiSsid: wifiSsid.trim() });
+      } else if (
+        state.wifiSsidSource === 'auto' &&
+        state.wifiSsid &&
+        !savedPrefs.wifiSsid
+      ) {
+        wifiSsid = state.wifiSsid;
+        if (!wifiPassword) {
+          localPassEdited = false;
+        }
       }
     }
 
@@ -198,9 +298,14 @@
     }
   }
 
+  function handleClientIpChange(val: string): void {
+    clientIp = val;
+    updatePrefs({ clientIp: val.trim() ? val : undefined });
+  }
+
   function handleWifiSsidInput(val: string): void {
     wifiSsid = val;
-    persistWifiSsid(val);
+    updatePrefs({ wifiSsid: val.trim() ? val : undefined });
     if (ssidSyncTimer !== null) {
       window.clearTimeout(ssidSyncTimer);
       ssidSyncTimer = null;
@@ -219,7 +324,7 @@
   function handleCommitWifiSsid(val: string): void {
     const clean = val.trim();
     wifiSsid = clean;
-    persistWifiSsid(clean);
+    updatePrefs({ wifiSsid: clean || undefined });
     if (ssidSyncTimer !== null) {
       window.clearTimeout(ssidSyncTimer);
       ssidSyncTimer = null;
@@ -232,11 +337,13 @@
   function handleWifiPassInput(val: string): void {
     wifiPassword = val;
     localPassEdited = true;
+    updatePrefs({ wifiPassword: val || undefined });
   }
 
   function handleCommitWifiPass(val: string): void {
     wifiPassword = val;
     localPassEdited = true;
+    updatePrefs({ wifiPassword: val || undefined });
     if (bridgeOnline) {
       client?.patchConfig({ wifiPassword: val });
     }
@@ -246,8 +353,9 @@
     const c = new CastClient({
       onBridgeStatus({ online, silent }) {
         bridgeOnline = online;
+        syncedPrefsForConnection = false;
+        lastServerPhoneHost = null;
         if (online) {
-          pushedSavedSsid = false;
           if (errorRetryable || errorMessage === 'Bridge offline') {
             clearError();
           }
@@ -379,6 +487,7 @@
     const next = ev.detail.mode;
     if (next === mode) return;
     userSelectedMode = true;
+    updatePrefs({ mode: next });
 
     if (demoRunning && next !== 'demo') {
       demoRunning = false;
@@ -424,6 +533,19 @@
       client?.stop();
     } else {
       clearError();
+      if (mode === 'hu') {
+        const trimmedIp = clientIp.trim();
+        if (trimmedIp) {
+          if (!isValidClientHost(trimmedIp)) {
+            showError('Invalid IP', false, 'client');
+            return;
+          }
+          if (trimmedIp !== (lastServerPhoneHost ?? '')) {
+            client?.connectPhoneHost(trimmedIp);
+            return;
+          }
+        }
+      }
       if (serverMode !== mode) {
         client?.setBridgeMode(mode);
       }
@@ -437,7 +559,9 @@
   }
 
   function handleConnectPhone(phoneHost: string): void {
-    clientIp = phoneHost;
+    const clean = phoneHost.trim();
+    clientIp = clean;
+    updatePrefs({ clientIp: clean || undefined });
     if (!bridgeOnline) {
       showError('Bridge offline', true, 'bridge');
       client?.retryBridge();
@@ -445,6 +569,7 @@
     }
     clearError();
     userSelectedMode = true;
+    updatePrefs({ mode: 'hu' });
     if (demoRunning) {
       demoRunning = false;
       client?.stopDemo();
@@ -453,7 +578,7 @@
       mode = 'hu';
       client?.setActiveMode('hu');
     }
-    client?.connectPhoneHost(phoneHost);
+    client?.connectPhoneHost(clean);
   }
 
   function handleToggleRec(): void {
@@ -629,14 +754,7 @@
         aria-label="Dismiss"
         on:click={clearError}
       >
-        <svg viewBox="0 0 12 12" width="11" height="11" fill="none">
-          <path
-            d="M3 3L9 9M9 3L3 9"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
+        <Icon name="close" size={11} strokeWidth={2.2} />
       </button>
     </div>
   {/if}
@@ -665,12 +783,13 @@
     onCanvasReady={handleCanvasReady}
     on:touch={(e) =>
       client?.sendTouch(e.detail.action, e.detail.nx, e.detail.ny, e.detail.slot)}
-    on:clientIpChange={(e) => (clientIp = e.detail.value)}
+    on:clientIpChange={(e) => handleClientIpChange(e.detail.value)}
     on:wifiSsidChange={(e) => handleWifiSsidInput(e.detail.value)}
     on:commitWifiSsid={(e) => handleCommitWifiSsid(e.detail.value)}
     on:selectPlatform={(e) => {
       userPickedPlatform = true;
       platformId = e.detail.id;
+      updatePrefs({ platformId: e.detail.id });
     }}
     on:retryBridge={() => {
       clearError();
@@ -685,6 +804,11 @@
   <LogDrawer
     open={logOpen}
     entries={logEntries}
+    filter={logFilter}
+    on:filterChange={(e) => {
+      logFilter = e.detail.filter;
+      updatePrefs({ logFilter: e.detail.filter });
+    }}
     on:clear={handleClearLogs}
     on:close={() => (logOpen = false)}
   />
@@ -735,10 +859,11 @@
       {bridgeAddress}
       downloadUrl={bridgeTarget.downloadUrl}
       downloadFilename={bridgeTarget.filename}
-      on:clientIpChange={(e) => (clientIp = e.detail.value)}
+      on:clientIpChange={(e) => handleClientIpChange(e.detail.value)}
       on:commitClientIp={(e) => handleConnectPhone(e.detail.phoneHost)}
       on:commitDialBind={(e) => {
         dialBind = e.detail.dialBind;
+        updatePrefs({ dialBind: e.detail.dialBind || undefined });
         if (bridgeOnline) {
           client?.patchConfig({ dialBind: e.detail.dialBind });
         }
@@ -747,13 +872,27 @@
       on:commitWifiSsid={(e) => handleCommitWifiSsid(e.detail.value)}
       on:wifiPassChange={(e) => handleWifiPassInput(e.detail.value)}
       on:commitWifiPass={(e) => handleCommitWifiPass(e.detail.value)}
+      on:portDraftChange={(e) => {
+        probePort = e.detail.probePort;
+        updatePrefs({ probePort: e.detail.probePort });
+      }}
       on:commitPort={(e) => {
         probePort = e.detail.probePort;
-        client?.patchConfig({ probePort: e.detail.probePort });
+        updatePrefs({ probePort: e.detail.probePort });
+        if (bridgeOnline) {
+          client?.patchConfig({ probePort: e.detail.probePort });
+        }
+      }}
+      on:maxDraftChange={(e) => {
+        maxStreamMb = e.detail.maxStreamMb;
+        updatePrefs({ maxStreamMb: e.detail.maxStreamMb });
       }}
       on:commitMaxMb={(e) => {
         maxStreamMb = e.detail.maxStreamMb;
-        client?.patchConfig({ maxStreamMb: e.detail.maxStreamMb });
+        updatePrefs({ maxStreamMb: e.detail.maxStreamMb });
+        if (bridgeOnline) {
+          client?.patchConfig({ maxStreamMb: e.detail.maxStreamMb });
+        }
       }}
       on:commitBridge={(e) => {
         if (client) {

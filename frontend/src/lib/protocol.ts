@@ -16,6 +16,7 @@ export const TOUCH_KEY = 4;
 
 export const BRIDGE_STORAGE_KEY = 'zeeho.bridge';
 export const WIFI_SSID_STORAGE_KEY = 'zeeho.wifiSsid';
+export const USER_PREFS_STORAGE_KEY = 'zeeho.userPrefs';
 
 export type CastStatus = 'idle' | 'listening' | 'connecting' | 'streaming' | 'error';
 export type CastMode = 'hu' | 'loopback' | 'demo';

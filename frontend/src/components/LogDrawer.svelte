@@ -1,23 +1,32 @@
 <script lang="ts">
   import { afterUpdate, createEventDispatcher, onDestroy } from 'svelte';
+  import Icon from './Icon.svelte';
   import { copyTextToClipboard } from '../lib/bridgeInstall';
   import type { LogEntry } from '../lib/protocol';
+  import type { LogFilter } from '../lib/userPrefs';
 
   export let open = false;
   export let entries: LogEntry[] = [];
-
-  type LogFilter = 'all' | 'warn' | 'err';
+  export let filter: LogFilter = 'all';
 
   const dispatch = createEventDispatcher<{
+    filterChange: { filter: LogFilter };
     clear: void;
     close: void;
   }>();
 
-  let filter: LogFilter = 'all';
   let bodyEl: HTMLDivElement | null = null;
   let stickToBottom = true;
   let copied = false;
   let copyTimer: number | null = null;
+
+  function setFilter(next: LogFilter): void {
+    if (filter !== next) {
+      filter = next;
+      dispatch('filterChange', { filter: next });
+    }
+    stickToBottom = true;
+  }
 
   $: if (open) {
     stickToBottom = true;
@@ -94,10 +103,7 @@
           class="filter-btn"
           class:active={filter === 'all'}
           aria-pressed={filter === 'all'}
-          on:click={() => {
-            filter = 'all';
-            stickToBottom = true;
-          }}
+          on:click={() => setFilter('all')}
         >
           All
         </button>
@@ -106,10 +112,7 @@
           class="filter-btn filter-warn"
           class:active={filter === 'warn'}
           aria-pressed={filter === 'warn'}
-          on:click={() => {
-            filter = 'warn';
-            stickToBottom = true;
-          }}
+          on:click={() => setFilter('warn')}
         >
           Warn
         </button>
@@ -118,10 +121,7 @@
           class="filter-btn filter-err"
           class:active={filter === 'err'}
           aria-pressed={filter === 'err'}
-          on:click={() => {
-            filter = 'err';
-            stickToBottom = true;
-          }}
+          on:click={() => setFilter('err')}
         >
           Err
         </button>
@@ -136,15 +136,7 @@
           on:click={copyLogs}
         >
           {#if copied}
-            <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
-              <path
-                d="M2.2 6.4L4.7 8.9L9.8 3.3"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <Icon name="check" size={12} strokeWidth={2.2} />
           {:else}
             <span>Copy</span>
           {/if}
@@ -165,14 +157,7 @@
           aria-label="Close"
           on:click={() => dispatch('close')}
         >
-          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
-            <path
-              d="M3 3L9 9M9 3L3 9"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-            />
-          </svg>
+          <Icon name="close" size={12} strokeWidth={2.1} />
         </button>
       </div>
     </div>

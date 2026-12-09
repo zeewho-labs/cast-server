@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
   import BridgeInstallCard from './BridgeInstallCard.svelte';
+  import Icon from './Icon.svelte';
   import {
     copyTextToClipboard,
     getBridgeTarget,
@@ -627,34 +628,7 @@
                       <span class="nic-chip mono">{pinnedNicName}</span>
                     {/if}
                     <span class="copy-glyph" aria-hidden="true">
-                      {#if copied}
-                        <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-                          <path
-                            d="M2.2 6.4L4.7 8.9L9.8 3.3"
-                            stroke="currentColor"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      {:else}
-                        <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-                          <rect
-                            x="4"
-                            y="4"
-                            width="6.2"
-                            height="6.2"
-                            rx="1.2"
-                            stroke="currentColor"
-                            stroke-width="1.2"
-                          />
-                          <path
-                            d="M8 4V2.9C8 2.3 7.5 1.8 6.9 1.8H2.9C2.3 1.8 1.8 2.3 1.8 2.9V6.9C1.8 7.5 2.3 8 2.9 8H4"
-                            stroke="currentColor"
-                            stroke-width="1.2"
-                          />
-                        </svg>
-                      {/if}
+                      <Icon name={copied ? 'check' : 'copy'} size={12} strokeWidth={copied ? 2.2 : 1.9} />
                     </span>
                   </button>
 
@@ -682,14 +656,7 @@
                         aria-label="Clear"
                         on:click={clearSsid}
                       >
-                        <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-                          <path
-                            d="M3 3L9 9M9 3L3 9"
-                            stroke="currentColor"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
-                          />
-                        </svg>
+                        <Icon name="close" size={10} strokeWidth={2.2} />
                       </button>
                     {/if}
                     <span class="ssid-dot" class:ready={qrReady} />
@@ -721,14 +688,7 @@
                         aria-label="Clear"
                         on:click={clearIp}
                       >
-                        <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
-                          <path
-                            d="M3 3L9 9M9 3L3 9"
-                            stroke="currentColor"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
-                          />
-                        </svg>
+                        <Icon name="close" size={10} strokeWidth={2.2} />
                       </button>
                     {/if}
                     <button
@@ -803,15 +763,7 @@
                         rel="noopener noreferrer"
                         download={bridgeTarget.filename}
                       >
-                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
-                          <path
-                            d="M6 1.8V7.8M6 7.8L3.4 5.2M6 7.8L8.6 5.2M2.2 9.8H9.8"
-                            stroke="currentColor"
-                            stroke-width="1.45"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
+                        <Icon name="download" size={12} strokeWidth={2.2} />
                         <span>Download</span>
                       </a>
                       <button
@@ -821,34 +773,11 @@
                         aria-label="Copy"
                         on:click={copyDemoInstallCmd}
                       >
-                        {#if demoCmdCopied}
-                          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-                            <path
-                              d="M2.2 6.4L4.7 8.9L9.8 3.3"
-                              stroke="currentColor"
-                              stroke-width="1.5"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        {:else}
-                          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
-                            <rect
-                              x="4"
-                              y="4"
-                              width="6.2"
-                              height="6.2"
-                              rx="1.2"
-                              stroke="currentColor"
-                              stroke-width="1.2"
-                            />
-                            <path
-                              d="M8 4V2.9C8 2.3 7.5 1.8 6.9 1.8H2.9C2.3 1.8 1.8 2.3 1.8 2.9V6.9C1.8 7.5 2.3 8 2.9 8H4"
-                              stroke="currentColor"
-                              stroke-width="1.2"
-                            />
-                          </svg>
-                        {/if}
+                        <Icon
+                          name={demoCmdCopied ? 'check' : 'copy'}
+                          size={12}
+                          strokeWidth={demoCmdCopied ? 2.2 : 1.9}
+                        />
                       </button>
                     </div>
                   {/if}
@@ -866,34 +795,7 @@
                         >{/if}
                     </span>
                     <span class="copy-glyph" aria-hidden="true">
-                      {#if copied}
-                        <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-                          <path
-                            d="M2.2 6.4L4.7 8.9L9.8 3.3"
-                            stroke="currentColor"
-                            stroke-width="1.5"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                          />
-                        </svg>
-                      {:else}
-                        <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
-                          <rect
-                            x="4"
-                            y="4"
-                            width="6.2"
-                            height="6.2"
-                            rx="1.2"
-                            stroke="currentColor"
-                            stroke-width="1.2"
-                          />
-                          <path
-                            d="M8 4V2.9C8 2.3 7.5 1.8 6.9 1.8H2.9C2.3 1.8 1.8 2.3 1.8 2.9V6.9C1.8 7.5 2.3 8 2.9 8H4"
-                            stroke="currentColor"
-                            stroke-width="1.2"
-                          />
-                        </svg>
-                      {/if}
+                      <Icon name={copied ? 'check' : 'copy'} size={12} strokeWidth={copied ? 2.2 : 1.9} />
                     </span>
                   </button>
 
