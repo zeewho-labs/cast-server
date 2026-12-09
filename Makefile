@@ -2,7 +2,7 @@ SHELL := /bin/bash
 LOOPBACK_DURATION ?= 5s
 LOOPBACK_LEVEL ?= info
 
-.PHONY: help vet test check dev build build-windows go-windows serve serve-windows loopback loopback-starve probe tidy clean
+.PHONY: help vet test check dev build build-windows go-windows serve serve-windows wasm web build-web loopback loopback-starve probe tidy clean
 
 help:
 	@echo "make check          # go vet + go test"
@@ -12,6 +12,9 @@ help:
 	@echo "make build-windows  # 交叉构建 Windows .exe（macOS 上可用）"
 	@echo "make serve          # 构建 headless 的 bin/zeeho-serve"
 	@echo "make serve-windows  # 交叉构建 headless 的 Windows .exe（amd64 + arm64）"
+	@echo "make wasm           # 编译 cast-core.wasm 并复制待机 H.264 码流到 frontend/public"
+	@echo "make web            # 构建 headless Web Bridge 二进制 bin/zeeho-web"
+	@echo "make build-web      # 全量构建 Wasm + Frontend 并内嵌打包为单文件 bin/zeeho-web"
 	@echo "make loopback       # 跑 loopback 端到端自测"
 	@echo "make loopback-starve# 故障注入：首帧空应答，验证会话报废判定"
 	@echo "make probe          # 探默认网关的 10930..10939 找真实车机"
@@ -46,6 +49,20 @@ serve-windows:
 	GOOS=windows GOARCH=arm64 CGO_ENABLED=0 go build -o bin/zeeho-serve-arm64.exe ./cmd/serve
 	@ls -la bin/*.exe
 
+wasm:
+	mkdir -p frontend/public
+	GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+	cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
+
+web:
+	CGO_ENABLED=0 go build -o bin/zeeho-web ./cmd/web
+
+build-web: wasm
+	cd frontend && npm ci && npm run build
+	find internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true
+	cp -R frontend/dist/. internal/web/dist/
+	CGO_ENABLED=0 go build -o bin/zeeho-web ./cmd/web
+
 loopback:
 	go run ./cmd/loopback -duration $(LOOPBACK_DURATION) -level $(LOOPBACK_LEVEL)
 
@@ -61,3 +78,4 @@ tidy:
 
 clean:
 	rm -rf build/bin frontend/dist
+	find internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true

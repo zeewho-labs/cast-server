@@ -52,6 +52,10 @@ type Config struct {
 	PhoneHost string `json:"phoneHost"`
 	// PhoneAddrPolicy 决定自动学习与手填地址的优先级，默认 learnFirst。
 	PhoneAddrPolicy PhoneAddrPolicy `json:"phoneAddrPolicy"`
+	// AllowSelfProbe 允许从本机非虚拟局域网网卡（如 en0/en1）入站探针学习手机地址，
+	// 用于同一台 Mac 上跑 iOS Simulator（共享宿主局域网 IP）联调；
+	// 虚拟/隧道网卡（utun* 等）仍会被拒绝。默认 false 保持严格防自探。
+	AllowSelfProbe bool `json:"allowSelfProbe"`
 	// ProbeBindHost 是车机探针监听地址，可填 IP 或网卡名（en0）；0.0.0.0 = 所有网卡。
 	ProbeBindHost string `json:"probeBindHost"`
 	// DialBindHost 是车机回连手机三口时绑定的本地源地址，同样可填 IP 或网卡名。

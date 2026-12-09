@@ -82,6 +82,12 @@ type Deps struct {
 	KnownPhone func() (session.LearnedPhone, bool)
 	// PhoneHistory 返回最近探过的地址列表，只用于 UI 展示。
 	PhoneHistory func() []session.LearnedPhone
+	// OnFrame 在收到每个非空 H.264 Access Unit 时回调（非阻塞，不得修改 au）。
+	OnFrame func(au []byte, tsUs int64, isIDR bool)
+	// OnStreamStart 在新的 Mirror Data 拉流会话建立时回调。
+	OnStreamStart func()
+	// OnStreamEnd 在 Mirror Data 拉流会话结束（断链/锁屏/停止）时回调。
+	OnStreamEnd func()
 }
 
 // Simulator 是一次车机模拟器会话。
@@ -109,6 +115,11 @@ type Simulator struct {
 	dialBind  discovery.BindTarget
 	// captureW/H 是 config(16) 协商后手机实际采集的尺寸（已按 16 对齐）。
 	captureW, captureH int
+	// recorder 运行中可通过 SetRecorder 热切换而不中断会话。
+	recorder *media.Recorder
+	// mdnsOK / mdnsDetail 记录本轮生命期内 mDNS 广告是否成功，重连重建时序表时保留状态。
+	mdnsOK     bool
+	mdnsDetail string
 
 	probeListener net.Listener
 	ctrlLink      *ctrlConn
@@ -140,6 +151,7 @@ func New(cfg session.Config, deps Deps) *Simulator {
 		timeline:    obs.NewTimeline(reporter, timelineLabels()),
 		peers:       map[string]session.PeerInfo{},
 		unreachable: map[string]bool{},
+		recorder:    deps.Recorder,
 		touchCh:     make(chan protocol.ScreenEvent, 64),
 		learnCh:     make(chan struct{}, 1),
 		finished:    make(chan struct{}),
@@ -229,6 +241,8 @@ func (s *Simulator) Stop() {
 	<-s.finished
 	s.mu.Lock()
 	s.running = false
+	s.mdnsOK = false
+	s.mdnsDetail = ""
 	s.mu.Unlock()
 	s.setPhase("stopped", "已停止")
 }
@@ -289,6 +303,30 @@ func (s *Simulator) SendKey(keyValue int) error {
 		WithTimespan: true,
 		Timespan:     uint64(time.Now().UnixMilli()),
 	})
+}
+
+// SendScreenEvent 直接排队一个已归一化的触摸/按键事件（0..10000 坐标系），
+// 供 Wasm/WebSocket 桥接复用，避免重复归一化漂移。
+func (s *Simulator) SendScreenEvent(event protocol.ScreenEvent) error {
+	return s.enqueueTouch(event)
+}
+
+// CaptureSize 返回当前协商后的采集宽高；尚未协商完成时回落到配置请求的宽高。
+func (s *Simulator) CaptureSize() (int, int) {
+	return s.captureSize()
+}
+
+// SetRecorder 运行中热切换码流录制器（传 nil 停止录制），不中断投屏会话。
+func (s *Simulator) SetRecorder(rec *media.Recorder) {
+	s.mu.Lock()
+	s.recorder = rec
+	s.mu.Unlock()
+}
+
+func (s *Simulator) currentRecorder() *media.Recorder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recorder
 }
 
 func (s *Simulator) enqueueTouch(event protocol.ScreenEvent) error {
@@ -368,6 +406,7 @@ func (s *Simulator) resetForRetry(keepError bool) {
 	s.mu.Lock()
 	// 时序对象会被探针协程与心跳协程并发读，换新的这一下必须在锁里做。
 	s.timeline = timeline
+	mdnsOK, mdnsDetail := s.mdnsOK, s.mdnsDetail
 	if !keepError {
 		s.lastError = ""
 	}
@@ -375,6 +414,9 @@ func (s *Simulator) resetForRetry(keepError bool) {
 		delete(s.peers, key)
 	}
 	s.mu.Unlock()
+	if mdnsOK {
+		timeline.Done(StepMDNS, mdnsDetail)
+	}
 	timeline.Done(StepProbe, "探针口保持监听")
 	s.notify()
 }
@@ -647,7 +689,12 @@ func (s *Simulator) startAdvertise(port int) {
 		s.reporter.Logf(obs.Warn, obs.TagMDNS, "mDNS 广告失败（不影响手动 IP 联调）: %v", err)
 		return
 	}
-	s.timeline.Done(StepMDNS, fmt.Sprintf("%s.%s port=%d", s.cfg.ServiceInstance, protocol.ServiceType, port))
+	detail := fmt.Sprintf("%s.%s port=%d", s.cfg.ServiceInstance, protocol.ServiceType, port)
+	s.mu.Lock()
+	s.mdnsOK = true
+	s.mdnsDetail = detail
+	s.mu.Unlock()
+	s.timeline.Done(StepMDNS, detail)
 	s.reporter.Logf(obs.Info, obs.TagMDNS, "广告 %s.%s port=%d TXT=%v",
 		s.cfg.ServiceInstance, protocol.ServiceType, port, txt)
 }

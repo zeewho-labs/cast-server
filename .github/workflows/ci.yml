@@ -63,9 +63,14 @@ jobs:
 
       - name: go test -race
         # -race 依赖 cgo，无法和上面的 CGO_ENABLED=0 共存；而开了 cgo 根包又要 GTK。
-        # 好在全部测试都在 internal/ 下，cmd/loopback 也是纯 Go（只 import stdlib + internal），
+        # 好在全部测试都在 internal/、cmd/、wasm/core/ 下且纯 Go，
         # 所以这里显式列包而不是 ./...。根包的可编译性由下面两个 crosscheck job 覆盖。
-        run: go test -race ./internal/... ./cmd/...
+        run: go test -race ./internal/... ./cmd/... ./wasm/core/...
+
+      - name: Wasm (wasip1/wasm) 编译校验
+        run: |
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o /tmp/cast-core.wasm ./wasm/cmd/castwasm
+          ls -lh /tmp/cast-core.wasm
 
   crosscheck-darwin:
     name: darwin/${{ matrix.goarch }} 编译校验
@@ -133,6 +138,12 @@ jobs:
         run: npm ci
         working-directory: frontend
 
+      - name: 构建 cast-core.wasm 供前端打包
+        run: |
+          mkdir -p frontend/public
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
+
       - name: wails build -platform windows/amd64（只验证能链接通，不上传产物）
         # 这是真正的构建冒烟，而不是过去那种 GOOS=windows go build ./... 的纯 Go 校验。
         # 之所以能在 Linux 上跑通完整的 Windows 构建，是因为整条链路都不依赖 Windows/macOS 专有工具：
@@ -159,11 +170,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+
+      - name: 构建 cast-core.wasm 供前端打包
+        run: |
+          mkdir -p frontend/public
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
 
       - name: npm ci
         run: npm ci
@@ -175,4 +197,7 @@ jobs:
         working-directory: frontend
 
       - name: 确认产物存在
-        run: test -f frontend/dist/index.html
+        run: |
+          test -f frontend/dist/index.html
+          test -f frontend/dist/cast-core.wasm
+          test -f frontend/dist/standby-1024x600.h264

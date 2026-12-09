@@ -1,0 +1,73 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Wasm + Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build cast-core.wasm & copy standby H.264 stream
+        run: |
+          mkdir -p frontend/public
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
+          ls -lh frontend/public/cast-core.wasm frontend/public/standby-1024x600.h264
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Build frontend SPA
+        run: npm run build
+        working-directory: frontend
+
+      - name: Verify Pages artifacts
+        run: |
+          test -f frontend/dist/index.html
+          test -f frontend/dist/cast-core.wasm
+          test -f frontend/dist/standby-1024x600.h264
+          touch frontend/dist/.nojekyll
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

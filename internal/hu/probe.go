@@ -152,12 +152,18 @@ func (s *Simulator) learnFromProbe(conn net.Conn, request protocol.ProbeRequest,
 	// 本机自己的地址不可能是「对面那台手机」。学下来的后果很隐蔽：车机会连上自己的
 	// 手机模拟器，日志、时序、码流统计全是绿的（自己给自己投屏），真手机却永远等不到
 	// 回连 —— 生效地址在会话开始时定一次，后来的探针只更新学习记录（§7.7）。
-	if iface, self := discovery.SelfInterface(ip); self {
+	// 当显式开启 AllowSelfProbe（同机 iOS Simulator 共享宿主局域网卡）时，放行真实局域网卡，
+	// 但虚拟/隧道网卡（utun* 等）始终拒绝。
+	if iface, self := discovery.SelfInterface(ip); rejectSelfProbe(iface, self, s.cfg.AllowSelfProbe) {
 		s.reporter.Logf(obs.Warn, obs.TagProbe,
 			"探针来源 %s 是本机网卡 %s 上的地址，只回 ACK 不学习：这是本机自己探到了自家探针口 %d，"+
 				"常见于 VPN 隧道被系统列成默认路由后 app 级网关探测扫到自己",
 			ip, iface, s.probeBoundPort())
 		return session.LearnedPhone{}, fmt.Errorf("%w：%s（本机网卡 %s）", errSelfProbe, ip, iface)
+	} else if self {
+		s.reporter.Logf(obs.Info, obs.TagProbe,
+			"探针来源 %s 属于本机局域网卡 %s，已按 allowSelfProbe=true 放行学习（同机模拟器场景）",
+			ip, iface)
 	}
 	entry := session.LearnedPhone{
 		IP:          ip,
@@ -204,4 +210,17 @@ func (s *Simulator) probeBoundPort() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.probePort
+}
+
+// rejectSelfProbe 判断来自本机网卡的探针是否应当拒绝学习。
+// allowSelfProbe=false 时拒绝全部非 loopback 本机地址；
+// allowSelfProbe=true 时允许真实局域网卡（如 en0/en1），但始终拒绝虚拟/隧道网卡（utun* 等）。
+func rejectSelfProbe(iface string, isSelf, allowSelfProbe bool) bool {
+	if !isSelf {
+		return false
+	}
+	if !allowSelfProbe {
+		return true
+	}
+	return discovery.IsVirtualIface(iface)
 }

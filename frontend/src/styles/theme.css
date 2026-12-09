@@ -1,310 +1,126 @@
-/* 深色工程化主题：示波器 / 协议分析仪观感。所有尺寸走 rem-free 的固定 px，避免缩放时行高抖动。 */
-
 :root {
-  /* 分层背景 */
-  --bg-app: #07090d;
-  --bg-panel: #0a0c10;
-  --bg-head: #11141b;
-  --bg-raise: #151a23;
-  --bg-input: #0d1117;
-  --bg-hover: #1a2130;
+  /* Stage & Optical Surfaces */
+  --stage-void: #050608;
+  --stage-bg: radial-gradient(120% 95% at 50% 42%, #0c1017 0%, #06080b 58%, #030406 100%);
+  --bezel-chassis-top: #161b24;
+  --bezel-chassis-bot: #0b0e14;
+  --bezel-aperture: #020305;
 
-  /* 描边 */
-  --line: #1b2129;
-  --line-soft: #151a22;
-  --line-strong: #2b3543;
+  /* Translucent Glass HUD */
+  --hud-glass: rgba(12, 15, 21, 0.74);
+  --hud-glass-hover: rgba(15, 19, 27, 0.9);
+  --hud-popover: rgba(13, 17, 24, 0.92);
+  --hud-well: rgba(255, 255, 255, 0.045);
+  --hud-well-active: rgba(255, 255, 255, 0.12);
+  --hud-input: rgba(3, 5, 8, 0.52);
 
-  /* 文本 */
-  --fg: #dde5f0;
-  --fg-dim: #8b98aa;
-  --fg-mute: #5d6878;
-  --fg-faint: #414c5c;
+  /* Precision Automotive Hairlines */
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.16);
+  --hairline-specular: rgba(255, 255, 255, 0.18);
+  --hairline-divider: rgba(255, 255, 255, 0.09);
 
-  /* 强调 */
-  --accent: #22d3ee;
-  --accent-deep: #0e7490;
-  --accent-wash: rgba(34, 211, 238, 0.1);
-  --amber: #f0b429;
-  --amber-wash: rgba(240, 180, 41, 0.12);
+  /* Ink Hierarchy */
+  --ink-primary: #f2f5fa;
+  --ink-secondary: #98a4b8;
+  --ink-muted: #5a6578;
+  --ink-ghost: #333c4b;
 
-  /* 状态 */
-  --ok: #35d07f;
-  --ok-wash: rgba(53, 208, 127, 0.12);
-  --active: #f0b429;
-  --active-wash: rgba(240, 180, 41, 0.13);
-  --fail: #ff5470;
-  --fail-wash: rgba(255, 84, 112, 0.13);
-  --pending: #4c5766;
-  --skip: #6b5bd2;
+  /* Semantic Instrument States */
+  --accent-cyan: #2ae8ff;
+  --accent-cyan-soft: rgba(42, 232, 255, 0.14);
+  --state-idle: #525d70;
+  --state-listening: #f5b731;
+  --state-streaming: #2ee59d;
+  --state-recording: #ff3b5c;
+  --state-error: #ff4766;
 
-  /* 方向 */
-  --tx: #22d3ee;
-  --rx: #b98cff;
+  /* Dynamic Aura Tint */
+  --aura-rgb: 42, 232, 255;
 
-  /* 字体 */
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, "Cascadia Mono",
-    "Roboto Mono", Consolas, "Liberation Mono", monospace;
-  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  /* System Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 
-  /* 日志行高：与 LogPanel.svelte 的 ROW_H / HEX_H 常量必须一致，虚拟滚动靠它算偏移 */
-  --log-row-h: 22px;
-  --log-hex-h: 17px;
+  /* Motion */
+  --ease-expo: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
 html,
-body {
+body,
+#app {
+  width: 100%;
+  height: 100%;
   margin: 0;
   padding: 0;
-  height: 100%;
   overflow: hidden;
-}
-
-body {
-  background: var(--bg-app);
-  color: var(--fg);
-  font-family: var(--sans);
-  font-size: 12px;
-  line-height: 1.45;
+  background: var(--stage-void);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+  -moz-osx-font-smoothing: grayscale;
   user-select: none;
+  -webkit-user-select: none;
 }
 
-#app {
-  height: 100vh;
-  overflow: hidden;
+button,
+input {
+  font-family: inherit;
+  color: inherit;
 }
-
-/* 协议数据一律等宽 + 表格数字，避免数值跳动时列宽抖动 */
-.mono {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1, "zero" 1;
-  letter-spacing: -0.01em;
-}
-
-.num {
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-}
-
-/* 可选中的技术文本（路径、hex、日志） */
-.sel {
-  user-select: text;
-  cursor: text;
-}
-
-h1,
-h2,
-h3,
-h4 {
-  margin: 0;
-  font-weight: 600;
-}
-
-/* ---- 控件基线 ---- */
 
 button {
-  font-family: inherit;
-  font-size: 11px;
-  color: var(--fg-dim);
-  background: var(--bg-raise);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 4px 9px;
   cursor: pointer;
-  transition: background 90ms linear, color 90ms linear, border-color 90ms linear;
-}
-
-button:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--fg);
-  border-color: var(--line-strong);
-}
-
-button:active:not(:disabled) {
-  transform: translateY(0.5px);
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
+  cursor: default;
 }
 
-input,
-select,
-textarea {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--fg);
-  background: var(--bg-input);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 3px 6px;
-  width: 100%;
-  min-width: 0;
+button:focus-visible,
+input:focus-visible {
+  outline: 1px solid rgba(42, 232, 255, 0.55);
+  outline-offset: 1px;
+}
+
+input {
   user-select: text;
+  -webkit-user-select: text;
 }
 
-input:hover:not(:disabled),
-select:hover:not(:disabled) {
-  border-color: var(--line-strong);
-}
-
-input:focus,
-select:focus,
-textarea:focus {
-  outline: none;
-  border-color: var(--accent-deep);
-  box-shadow: 0 0 0 1px var(--accent-wash);
-}
-
-input:disabled,
-select:disabled {
-  color: var(--fg-mute);
-  background: #0b0e13;
-  cursor: not-allowed;
-}
-
-/* 数字输入去掉步进箭头：协议参数用键盘敲更快，箭头只会误触 */
-input[type="number"] {
-  -moz-appearance: textfield;
-  appearance: textfield;
-}
-
-input[type="number"]::-webkit-outer-spin-button,
-input[type="number"]::-webkit-inner-spin-button {
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
   margin: 0;
 }
 
-select {
-  appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--fg-mute) 50%),
-    linear-gradient(135deg, var(--fg-mute) 50%, transparent 50%);
-  background-position: calc(100% - 11px) 50%, calc(100% - 7px) 50%;
-  background-size: 4px 4px, 4px 4px;
-  background-repeat: no-repeat;
-  padding-right: 18px;
+input[type="number"] {
+  -moz-appearance: textfield;
 }
 
-:focus-visible {
-  outline: 1px solid var(--accent);
-  outline-offset: 1px;
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1, "zero" 1;
 }
 
-/* ---- 滚动条：细、暗、不占视觉重量 ---- */
-
-::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #232b37;
-  border: 2px solid transparent;
-  background-clip: content-box;
-  border-radius: 5px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #35404f;
-  background-clip: content-box;
-}
-
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
-/* ---- 通用工具类 ---- */
-
-.row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.spacer {
-  flex: 1 1 auto;
-}
-
-.ell {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.dim {
-  color: var(--fg-dim);
-}
-
-.mute {
-  color: var(--fg-mute);
-}
-
-.hint {
-  font-size: 10px;
-  color: var(--fg-mute);
-  line-height: 1.35;
-}
-
-.empty {
-  color: var(--fg-mute);
-  font-size: 11px;
-  padding: 14px 10px;
-  text-align: center;
-  border: 1px dashed var(--line);
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.01);
-}
-
-/* 小写字母间距拉开的段标题，工程仪表常见 */
-.eyebrow {
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--fg-mute);
-}
-
-.kv-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 11px;
-}
-
-.kv-table th {
-  text-align: left;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--fg-mute);
-  padding: 3px 6px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-head);
-  position: sticky;
-  top: 0;
-}
-
-.kv-table td {
-  padding: 3px 6px;
-  border-bottom: 1px solid var(--line-soft);
-  color: var(--fg-dim);
-  vertical-align: top;
-}
-
-.kv-table tr:last-child td {
-  border-bottom: none;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

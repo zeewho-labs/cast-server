@@ -6,6 +6,11 @@
 # Frontend
 node_modules
 frontend/dist
+frontend/public/cast-core.wasm
+
+# Embedded web dist assets (keep .gitkeep so fresh checkout compiles)
+internal/web/dist/*
+!internal/web/dist/.gitkeep
 
 # Wails 的 build/ 里放的是打包必需的 Info.plist / manifest / 图标，必须保留；只忽略构建产物。
 build/bin/

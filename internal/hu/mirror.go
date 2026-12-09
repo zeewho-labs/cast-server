@@ -233,6 +233,14 @@ func (s *Simulator) runData(ctx context.Context, host string) error {
 		s.dropPeer("Mirror Data")
 	}()
 	s.timeline.Done(StepData, conn.RemoteAddr().String())
+	if s.deps.OnStreamStart != nil {
+		s.deps.OnStreamStart()
+	}
+	defer func() {
+		if s.deps.OnStreamEnd != nil {
+			s.deps.OnStreamEnd()
+		}
+	}()
 
 	xorKey := s.cfg.XorKey
 	framer := protocol.NewDataFramer(xorKey, 0)
@@ -244,12 +252,18 @@ func (s *Simulator) runData(ctx context.Context, host string) error {
 	s.deps.Collector.MarkPullStart()
 
 	buf := make([]byte, 64<<10)
+	pull := protocol.EncodeDataPull(xorKey)
+	paceTimer := time.NewTimer(0)
+	paceTimer.Stop()
+	defer paceTimer.Stop()
+
+	const minEmptyBackoff = 16 * time.Millisecond
+	nextPull := time.Now()
 	firstFrame := true
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		pull := protocol.EncodeDataPull(xorKey)
 		if _, err := conn.Write(pull); err != nil {
 			return fmt.Errorf("发送 dataNext(114) 失败: %w", err)
 		}
@@ -270,11 +284,24 @@ func (s *Simulator) runData(ctx context.Context, host string) error {
 				s.timeline.Fail(StepFirstFrame, err.Error())
 				return err
 			}
+			// 空应答退避，防止低 pullInterval 下空转占满 CPU。
+			emptyWait := pullInterval
+			if emptyWait < minEmptyBackoff {
+				emptyWait = minEmptyBackoff
+			}
+			if err := sleepTimer(ctx, paceTimer, emptyWait); err != nil {
+				return err
+			}
+			nextPull = time.Now()
 			continue
 		}
 
 		hasIDR := s.deps.Collector.AddAccessUnit(au)
-		if err := s.deps.Recorder.Write(au); err != nil {
+		if s.deps.OnFrame != nil {
+			s.deps.OnFrame(au, time.Now().UnixMicro(), hasIDR)
+		}
+		rec := s.currentRecorder()
+		if err := rec.Write(au); err != nil {
 			s.reporter.Logf(obs.Warn, obs.TagMedia, "%v", err)
 		}
 		if firstFrame {
@@ -288,17 +315,36 @@ func (s *Simulator) runData(ctx context.Context, host string) error {
 		} else {
 			s.reporter.Logf(obs.Debug, obs.TagData, "← Access Unit %dB IDR=%v", len(au), hasIDR)
 		}
-		s.deps.Recorder.Flush()
-		s.deps.Collector.SetStream(s.deps.Recorder.Path(), s.deps.Recorder.Written())
+		if rec != nil {
+			rec.Flush()
+			s.deps.Collector.SetStream(rec.Path(), rec.Written())
+		}
 		s.notify()
 
 		if pullInterval > 0 {
-			select {
-			case <-time.After(pullInterval):
-			case <-ctx.Done():
-				return ctx.Err()
+			nextPull = nextPull.Add(pullInterval)
+			now := time.Now()
+			if wait := nextPull.Sub(now); wait > 0 {
+				if err := sleepTimer(ctx, paceTimer, wait); err != nil {
+					return err
+				}
+			} else if now.Sub(nextPull) > pullInterval {
+				// 上一帧耗时超过配速周期（如真机按自身编码帧率阻塞应答），
+				// 直接对齐到当前时刻，不额外睡眠也不累积突发欠债。
+				nextPull = now
 			}
 		}
+	}
+}
+
+func sleepTimer(ctx context.Context, t *time.Timer, d time.Duration) error {
+	t.Reset(d)
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		t.Stop()
+		return ctx.Err()
 	}
 }
 

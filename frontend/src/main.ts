@@ -1,8 +1,10 @@
-import "./styles/theme.css";
-import App from "./App.svelte";
+import './styles/theme.css';
+import App from './App.svelte';
 
-const target = document.getElementById("app");
-if (!target) throw new Error("找不到 #app 挂载点");
+const target = document.getElementById('app');
+if (!target) {
+  throw new Error('Mount target #app missing');
+}
 
 const app = new App({ target });
 

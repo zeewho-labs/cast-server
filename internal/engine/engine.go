@@ -22,6 +22,12 @@ type Engine struct {
 	reporter *obs.Reporter
 	// OnSnapshot 由宿主设置，用于把状态推给 UI；设置后不应再变更。
 	OnSnapshot func(session.Snapshot)
+	// OnFrame 由宿主设置，在 HU 收到每个非空 H.264 Access Unit 时回调（非阻塞）。
+	OnFrame func(au []byte, tsUs int64, isIDR bool)
+	// OnStreamStart 在每次新的 Mirror Data 流建立时回调。
+	OnStreamStart func()
+	// OnStreamEnd 在每次 Mirror Data 流结束时回调。
+	OnStreamEnd func()
 
 	mu        sync.Mutex
 	cfg       session.Config
@@ -176,6 +182,9 @@ func (e *Engine) startRoles(ctx context.Context, cfg session.Config) error {
 			OnLearnPhone:  e.learnPhone,
 			KnownPhone:    e.KnownPhone,
 			PhoneHistory:  e.PhoneHistory,
+			OnFrame:       e.OnFrame,
+			OnStreamStart: e.OnStreamStart,
+			OnStreamEnd:   e.OnStreamEnd,
 		})
 		if err := role.Start(ctx); err != nil {
 			return err
@@ -339,6 +348,120 @@ func (e *Engine) SendKey(keyValue int) error {
 		return errors.New("engine: 车机模拟器未运行")
 	}
 	return role.SendKey(keyValue)
+}
+
+// SendScreenEvent 直接向车机模拟器回注已归一化的触摸/按键事件（0..10000 坐标系）。
+func (e *Engine) SendScreenEvent(event protocol.ScreenEvent) error {
+	e.mu.Lock()
+	role := e.huRole
+	e.mu.Unlock()
+	if role == nil {
+		return errors.New("engine: 车机模拟器未运行")
+	}
+	return role.SendScreenEvent(event)
+}
+
+// CaptureSize 返回当前协商后的采集尺寸；未运行或未协商时返回配置中的请求尺寸。
+func (e *Engine) CaptureSize() (int, int) {
+	e.mu.Lock()
+	role := e.huRole
+	w, h := e.cfg.Width, e.cfg.Height
+	e.mu.Unlock()
+	if role != nil {
+		return role.CaptureSize()
+	}
+	return w, h
+}
+
+// Recording 返回当前是否正在录制 H.264 码流。
+func (e *Engine) Recording() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recorder != nil && !e.recorder.LimitReached()
+}
+
+// SetRecording 运行中热开关码流录制而不中断投屏会话；未运行时仅更新配置。
+func (e *Engine) SetRecording(enabled bool) (string, error) {
+	e.mu.Lock()
+	e.cfg.RecordStream = enabled
+	if !e.running || e.cfg.Mode == session.ModePhone {
+		e.mu.Unlock()
+		e.pushState()
+		return "", nil
+	}
+	if enabled {
+		if e.recorder != nil && !e.recorder.LimitReached() {
+			path := e.recorder.Path()
+			e.mu.Unlock()
+			return path, nil
+		}
+		outDir := e.cfg.OutputDir
+		maxMB := e.cfg.MaxStreamMB
+		e.mu.Unlock()
+
+		limit := uint64(maxMB) << 20
+		rec, err := media.NewRecorder(outDir, limit)
+		if err != nil {
+			return "", err
+		}
+
+		e.mu.Lock()
+		if !e.running {
+			e.mu.Unlock()
+			_ = rec.Close()
+			return "", nil
+		}
+		old := e.recorder
+		e.recorder = rec
+		huRole := e.huRole
+		collector := e.collector
+		e.mu.Unlock()
+
+		if huRole != nil {
+			huRole.SetRecorder(rec)
+		}
+		if collector != nil {
+			collector.SetStream(rec.Path(), 0)
+		}
+		if old != nil {
+			_ = old.Close()
+		}
+		e.reporter.Logf(obs.Info, obs.TagMedia, "开始录制码流 %s（上限 %d MB）", rec.Path(), maxMB)
+		e.pushState()
+		return rec.Path(), nil
+	}
+
+	old := e.recorder
+	e.recorder = nil
+	huRole := e.huRole
+	collector := e.collector
+	e.mu.Unlock()
+
+	if huRole != nil {
+		huRole.SetRecorder(nil)
+	}
+	if old != nil {
+		if err := old.Close(); err != nil {
+			e.reporter.Logf(obs.Warn, obs.TagMedia, "关闭码流文件失败: %v", err)
+		} else {
+			e.reporter.Logf(obs.Info, obs.TagMedia, "已停止录制，码流保存至 %s（%d 字节）", old.Path(), old.Written())
+		}
+		if collector != nil {
+			collector.SetStream(old.Path(), old.Written())
+		}
+	}
+	e.pushState()
+	return "", nil
+}
+
+// SetMaxStreamMB 允许在运行中更新码流上限（对下一次开启录制生效），不中断当前会话。
+func (e *Engine) SetMaxStreamMB(maxMB int) {
+	if maxMB < 0 || maxMB > 100_000 {
+		return
+	}
+	e.mu.Lock()
+	e.cfg.MaxStreamMB = maxMB
+	e.mu.Unlock()
 }
 
 // Browse 浏览局域网 _EasyConn._tcp 服务并缓存结果。
