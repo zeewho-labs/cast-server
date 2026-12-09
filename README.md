@@ -31,7 +31,19 @@
 
 ### 方式二：本地无头 Go 网桥（真机 / 模拟器投屏）
 
-依赖：Go 1.25+、Node.js 22+。
+**一键下载并启动预编译单文件**（无需本地安装 Go / Node，自动从 [GitHub Releases](https://github.com/zeewho-labs/cast-server/releases/latest) 拉取对应架构并启动）：
+
+```sh
+# macOS / Linux（默认安装到 ~/.local/bin/zeeho-web 并直接启动，加 --no-run 仅安装）
+curl -fsSL https://zeewho-labs.github.io/cast-server/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell（默认安装到 %LOCALAPPDATA%\zeeho-cast-server\zeeho-web.exe 并启动）
+irm https://zeewho-labs.github.io/cast-server/install.ps1 | iex
+```
+
+或从源码自行构建（依赖 Go 1.25+、Node.js 22+）：
 
 ```bash
 # 全量构建 cast-core.wasm + 前端静态资源并打包单文件二进制 bin/zeeho-web

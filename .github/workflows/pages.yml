@@ -52,6 +52,8 @@ jobs:
           test -f frontend/dist/index.html
           test -f frontend/dist/cast-core.wasm
           test -f frontend/dist/standby-1024x600.h264
+          test -f frontend/dist/install.sh
+          test -f frontend/dist/install.ps1
           touch frontend/dist/.nojekyll
 
       - uses: actions/configure-pages@v5

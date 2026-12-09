@@ -12,6 +12,8 @@
   export let probePort = 10930;
   export let maxStreamMb = 512;
   export let bridgeAddress = '127.0.0.1:8080';
+  export let downloadUrl = '';
+  export let downloadFilename = '';
 
   const dispatch = createEventDispatcher<{
     clientIpChange: { value: string };
@@ -363,6 +365,26 @@
           }}
           on:keydown={(e) => handleKeyDown(e, () => commitBridge(true))}
         />
+        {#if !bridgeOnline && downloadUrl}
+          <a
+            class="inline-dl"
+            href={downloadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            download={downloadFilename}
+            aria-label="Download"
+          >
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+              <path
+                d="M6 1.8V7.8M6 7.8L3.4 5.2M6 7.8L8.6 5.2M2.2 9.8H9.8"
+                stroke="currentColor"
+                stroke-width="1.35"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </a>
+        {/if}
         <span class="bridge-dot" class:online={bridgeOnline} />
       </div>
     </div>
@@ -486,6 +508,28 @@
   .inline-eye:hover,
   .inline-eye.active {
     color: var(--accent-cyan);
+  }
+
+  .inline-dl {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    color: var(--accent-cyan);
+    text-decoration: none;
+    flex-shrink: 0;
+    transition:
+      background 140ms ease,
+      transform 120ms ease;
+  }
+
+  .inline-dl:hover {
+    background: var(--accent-cyan-soft);
+  }
+
+  .inline-dl:active {
+    transform: scale(0.95);
   }
 
   .unit-suffix {

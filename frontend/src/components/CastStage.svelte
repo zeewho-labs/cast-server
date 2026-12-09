@@ -1,5 +1,11 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount } from 'svelte';
+  import BridgeInstallCard from './BridgeInstallCard.svelte';
+  import {
+    copyTextToClipboard,
+    getBridgeTarget,
+    type PlatformId,
+  } from '../lib/bridgeInstall';
   import {
     TOUCH_DOWN,
     TOUCH_MOVE,
@@ -14,6 +20,8 @@
   export let status: CastStatus = 'idle';
   export let mode: CastMode = 'hu';
   export let running = false;
+  export let bridgeOnline = false;
+  export let platformId: PlatformId = 'mac-arm64';
   export let hasFrame = false;
   export let aspectW = 1024;
   export let aspectH = 600;
@@ -36,6 +44,8 @@
     clientIpChange: { value: string };
     wifiSsidChange: { value: string };
     commitWifiSsid: { value: string };
+    selectPlatform: { id: PlatformId };
+    retryBridge: void;
     invalidIp: void;
     dropFile: { file: File };
   }>();
@@ -48,6 +58,8 @@
 
   let copied = false;
   let copyTimer: number | null = null;
+  let demoCmdCopied = false;
+  let demoCmdCopyTimer: number | null = null;
   let ipInvalidPulse = false;
   let invalidPulseTimer: number | null = null;
   let dragOver = false;
@@ -99,6 +111,7 @@
   $: isListening = status === 'listening' || status === 'connecting';
   $: qrModel = mode === 'hu' && qrPayload ? buildQrSvgModel(qrPayload) : null;
   $: qrReady = qrModel !== null;
+  $: bridgeTarget = getBridgeTarget(platformId);
 
   $: resolvedAuraRgb =
     status === 'error'
@@ -323,23 +336,22 @@
 
   async function copyEndpoint(): Promise<void> {
     if (!displayEndpoint) return;
-    try {
-      await navigator.clipboard.writeText(displayEndpoint);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = displayEndpoint;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
+    await copyTextToClipboard(displayEndpoint);
     copied = true;
     if (copyTimer !== null) window.clearTimeout(copyTimer);
     copyTimer = window.setTimeout(() => {
       copied = false;
       copyTimer = null;
+    }, 1200);
+  }
+
+  async function copyDemoInstallCmd(): Promise<void> {
+    await copyTextToClipboard(bridgeTarget.command);
+    demoCmdCopied = true;
+    if (demoCmdCopyTimer !== null) window.clearTimeout(demoCmdCopyTimer);
+    demoCmdCopyTimer = window.setTimeout(() => {
+      demoCmdCopied = false;
+      demoCmdCopyTimer = null;
     }, 1200);
   }
 
@@ -450,6 +462,7 @@
     document.removeEventListener('fullscreenchange', updateCachedRect);
     if (fxRafId !== null) window.cancelAnimationFrame(fxRafId);
     if (copyTimer !== null) window.clearTimeout(copyTimer);
+    if (demoCmdCopyTimer !== null) window.clearTimeout(demoCmdCopyTimer);
     if (invalidPulseTimer !== null) window.clearTimeout(invalidPulseTimer);
   });
 </script>
@@ -718,10 +731,18 @@
                       {hasClientIp || running ? 'Connect' : 'Start'}
                     </button>
                   </form>
+
+                  {#if !bridgeOnline}
+                    <BridgeInstallCard
+                      {platformId}
+                      on:selectPlatform={(e) => dispatch('selectPlatform', e.detail)}
+                      on:retry={() => dispatch('retryBridge')}
+                    />
+                  {/if}
                 </div>
               </div>
             {:else}
-              <!-- Loopback / Demo Standby (unchanged centered emblem composition) -->
+              <!-- Loopback / Demo Standby -->
               <div class="standby-center">
                 <div
                   class="signal-stage"
@@ -759,6 +780,69 @@
                     <span class="sep">·</span>
                     <span class="ep-text mono">{aspectW}×{aspectH}</span>
                   </div>
+
+                  {#if !bridgeOnline}
+                    <div class="demo-bridge-pill">
+                      <span class="demo-bridge-dot" />
+                      <span class="demo-bridge-label">Bridge</span>
+                      <span class="demo-bridge-div" />
+                      <span class="demo-bridge-os mono">{bridgeTarget.label}</span>
+                      <a
+                        class="demo-dl"
+                        href={bridgeTarget.downloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        download={bridgeTarget.filename}
+                      >
+                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" aria-hidden="true">
+                          <path
+                            d="M6 1.8V7.8M6 7.8L3.4 5.2M6 7.8L8.6 5.2M2.2 9.8H9.8"
+                            stroke="currentColor"
+                            stroke-width="1.45"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                          />
+                        </svg>
+                        <span>Download</span>
+                      </a>
+                      <button
+                        type="button"
+                        class="demo-copy-btn"
+                        class:copied={demoCmdCopied}
+                        aria-label="Copy"
+                        on:click={copyDemoInstallCmd}
+                      >
+                        {#if demoCmdCopied}
+                          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                            <path
+                              d="M2.2 6.4L4.7 8.9L9.8 3.3"
+                              stroke="currentColor"
+                              stroke-width="1.5"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                            />
+                          </svg>
+                        {:else}
+                          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                            <rect
+                              x="4"
+                              y="4"
+                              width="6.2"
+                              height="6.2"
+                              rx="1.2"
+                              stroke="currentColor"
+                              stroke-width="1.2"
+                            />
+                            <path
+                              d="M8 4V2.9C8 2.3 7.5 1.8 6.9 1.8H2.9C2.3 1.8 1.8 2.3 1.8 2.9V6.9C1.8 7.5 2.3 8 2.9 8H4"
+                              stroke="currentColor"
+                              stroke-width="1.2"
+                            />
+                          </svg>
+                        {/if}
+                      </button>
+                    </div>
+                  {/if}
                 {:else}
                   <button
                     type="button"
@@ -803,6 +887,16 @@
                       {/if}
                     </span>
                   </button>
+
+                  {#if !bridgeOnline}
+                    <div class="loopback-install">
+                      <BridgeInstallCard
+                        {platformId}
+                        on:selectPlatform={(e) => dispatch('selectPlatform', e.detail)}
+                        on:retry={() => dispatch('retryBridge')}
+                      />
+                    </div>
+                  {/if}
                 {/if}
               </div>
             {/if}
@@ -1552,5 +1646,110 @@
     color: var(--ink-muted);
     box-shadow: none;
     opacity: 0.55;
+  }
+
+  .loopback-install {
+    width: min(356px, 100%);
+  }
+
+  /* Demo Standby Ultra-Slim Bridge Pill */
+  .demo-bridge-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 34px;
+    padding: 3px 4px 3px 12px;
+    border-radius: 9999px;
+    background: rgba(12, 16, 23, 0.72);
+    border: 1px solid var(--hairline);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow:
+      0 12px 28px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .demo-bridge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--state-idle);
+    flex-shrink: 0;
+  }
+
+  .demo-bridge-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+  }
+
+  .demo-bridge-div {
+    width: 1px;
+    height: 14px;
+    background: var(--hairline-divider);
+    flex-shrink: 0;
+  }
+
+  .demo-bridge-os {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .demo-dl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 9999px;
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent-cyan);
+    background: var(--accent-cyan-soft);
+    border: 1px solid rgba(42, 232, 255, 0.34);
+    transition:
+      background 140ms ease,
+      border-color 140ms ease,
+      transform 120ms ease;
+  }
+
+  .demo-dl:hover {
+    background: rgba(42, 232, 255, 0.24);
+    border-color: rgba(42, 232, 255, 0.56);
+  }
+
+  .demo-dl:active {
+    transform: scale(0.97);
+  }
+
+  .demo-copy-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--ink-secondary);
+    background: var(--hud-well);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    transition:
+      color 140ms ease,
+      background 140ms ease,
+      border-color 160ms ease,
+      transform 120ms ease;
+  }
+
+  .demo-copy-btn:hover {
+    color: var(--ink-primary);
+    background: var(--hud-well-active);
+  }
+
+  .demo-copy-btn:active {
+    transform: scale(0.95);
+  }
+
+  .demo-copy-btn.copied {
+    color: var(--state-streaming);
+    border-color: rgba(46, 229, 157, 0.48);
   }
 </style>

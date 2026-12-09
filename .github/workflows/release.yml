@@ -37,6 +37,56 @@ env:
   NODE_VERSION: '22'
 
 jobs:
+  build-bridge:
+    name: 无头 Web 网桥 zeeho-web（全平台 CGO_ENABLED=0 交叉编译）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 构建 cast-core.wasm 并同步待机码流
+        run: |
+          mkdir -p frontend/public
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
+
+      - name: 构建前端 SPA 并内嵌到 internal/web/dist
+        run: |
+          cd frontend
+          npm ci
+          npm run build
+          cd ..
+          find internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete
+          cp -R frontend/dist/. internal/web/dist/
+
+      - name: 交叉编译全平台单文件 zeeho-web
+        run: |
+          mkdir -p dist-bridge
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o dist-bridge/zeeho-web-darwin-arm64       ./cmd/web
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -ldflags="-s -w" -o dist-bridge/zeeho-web-darwin-amd64       ./cmd/web
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o dist-bridge/zeeho-web-windows-amd64.exe  ./cmd/web
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o dist-bridge/zeeho-web-linux-amd64        ./cmd/web
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -ldflags="-s -w" -o dist-bridge/zeeho-web-linux-arm64        ./cmd/web
+          ls -lh dist-bridge/
+          file dist-bridge/*
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zeeho-cast-server-bridge
+          path: dist-bridge/*
+          if-no-files-found: error
+          retention-days: 30
+
   build-windows:
     name: Windows .exe（ubuntu 交叉编译）
     runs-on: ubuntu-latest
@@ -82,6 +132,12 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
         working-directory: frontend
+
+      - name: 构建 cast-core.wasm 供前端打包
+        run: |
+          mkdir -p frontend/public
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
 
       - name: wails build -platform windows/amd64
         # 不加 -nsis：makensis 在非 Windows runner 上不可靠（见 windows-installer job 的注释），
@@ -152,6 +208,12 @@ jobs:
       - name: 安装前端依赖
         run: npm ci
         working-directory: frontend
+
+      - name: 构建 cast-core.wasm 供前端打包
+        run: |
+          mkdir -p frontend/public
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          cp internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264
 
       - name: wails build -platform darwin/universal
         # macos-latest 是 Apple Silicon，Xcode CLT 同时能 target x86_64，
@@ -231,6 +293,13 @@ jobs:
         working-directory: frontend
         shell: pwsh
 
+      - name: 构建 cast-core.wasm 供前端打包
+        run: |
+          New-Item -ItemType Directory -Force -Path frontend/public | Out-Null
+          $env:GOOS="wasip1"; $env:GOARCH="wasm"; go build -buildmode=c-shared -ldflags="-s -w" -o frontend/public/cast-core.wasm ./wasm/cmd/castwasm
+          Copy-Item internal/media/assets/standby-1024x600.h264 frontend/public/standby-1024x600.h264 -Force
+        shell: pwsh
+
       - name: wails build -nsis
         run: wails build -platform windows/amd64 -clean -nsis
         shell: pwsh
@@ -254,12 +323,13 @@ jobs:
 
   release:
     name: 发布 GitHub Release
-    needs: [build-windows, build-macos, windows-installer]
-    # always() 是为了让 windows-installer 失败/跳过时这个 job 仍然能跑；
-    # 真正的门槛是两个 build job 必须成功。
+    needs: [build-bridge, build-windows, build-macos, windows-installer]
+    # always() 是为了让可选的 windows-installer 失败/跳过时这个 job 仍然能跑；
+    # 真正的门槛是无头网桥 build-bridge 与桌面构建成功。
     if: >-
       always()
       && github.ref_type == 'tag'
+      && needs.build-bridge.result == 'success'
       && needs.build-windows.result == 'success'
       && needs.build-macos.result == 'success'
     runs-on: ubuntu-latest
@@ -291,33 +361,32 @@ jobs:
           body: |
             ## ZEEHO Cast Server ${{ github.ref_name }}
 
-            EasyConnection / ZEEHO 投屏协议测试服务端（车机 HU 模拟器 + 手机模拟器）。
+            在线页面：<https://zeewho-labs.github.io/cast-server/>
+
+            ### 一键安装并启动无头网桥（推荐）
+
+            - **macOS / Linux**：
+              ```sh
+              curl -fsSL https://zeewho-labs.github.io/cast-server/install.sh | sh
+              ```
+            - **Windows PowerShell**：
+              ```powershell
+              irm https://zeewho-labs.github.io/cast-server/install.ps1 | iex
+              ```
 
             ### 产物说明
 
             | 文件 | 平台 | 说明 |
             | --- | --- | --- |
-            | `*-darwin-universal.zip` | macOS | Universal（Apple Silicon + Intel），解压得到 `.app` |
-            | `*-windows-amd64.exe` | Windows x64 | 免安装单文件，由 Linux runner 交叉编译产出 |
-            | `*-amd64-installer.exe` | Windows x64 | NSIS 安装包（可选产物，可能缺失） |
-
-            ### macOS 首次打开
-
-            产物**没有做代码签名和公证**（没有开发者证书），Gatekeeper 会拦。二选一：
-
-            - 在 Finder 里右键点 `.app` → 「打开」→ 再次确认「打开」；
-            - 或者命令行去掉隔离属性：
-
-            ```bash
-            xattr -dr com.apple.quarantine /path/to/zeeho-cast-server.app
-            ```
-
-            ### Windows 说明
-
-            - `.exe` 是交叉编译产出的，不需要 Windows 机器参与构建。
-            - 运行需要系统装有 WebView2 Runtime（Win11 及打过补丁的 Win10 自带）。
-            - 首次运行会弹防火墙授权，**必须允许「专用网络」**，否则真机连不进来。
+            | `zeeho-web-darwin-arm64` | macOS Apple Silicon | 无头 Web 网桥单文件（内嵌 Wasm + 前端 SPA，零依赖） |
+            | `zeeho-web-darwin-amd64` | macOS Intel | 无头 Web 网桥单文件（内嵌 Wasm + 前端 SPA，零依赖） |
+            | `zeeho-web-windows-amd64.exe` | Windows x64 | 无头 Web 网桥单文件（内嵌 Wasm + 前端 SPA，零依赖） |
+            | `zeeho-web-linux-amd64` | Linux x64 | 无头 Web 网桥单文件（内嵌 Wasm + 前端 SPA，零依赖） |
+            | `zeeho-web-linux-arm64` | Linux ARM64 | 无头 Web 网桥单文件（内嵌 Wasm + 前端 SPA，零依赖） |
+            | `*-darwin-universal.zip` | macOS | 桌面 `.app` Universal（Apple Silicon + Intel） |
+            | `*-windows-amd64.exe` | Windows x64 | 桌面单文件（由 Linux runner 交叉编译） |
+            | `*-amd64-installer.exe` | Windows x64 | NSIS 安装包（可选产物） |
 
             ### 校验
 
-            `SHA256SUMS` 里是全部产物的 SHA-256。
+            `SHA256SUMS` 包含全部发布产物的 SHA-256 校验和。

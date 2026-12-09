@@ -4,6 +4,12 @@
   import HudCapsule from './components/HudCapsule.svelte';
   import SettingsPopover from './components/SettingsPopover.svelte';
   import {
+    detectDefaultPlatform,
+    getBridgeTarget,
+    refineMacPlatform,
+    type PlatformId,
+  } from './lib/bridgeInstall';
+  import {
     CastClient,
     isStaticHostingOrigin,
     loadSavedWifiSsid,
@@ -21,6 +27,8 @@
 
   let mode: CastMode = isStaticHostingOrigin() ? 'demo' : 'hu';
   let userSelectedMode = false;
+  let platformId: PlatformId = detectDefaultPlatform();
+  let userPickedPlatform = false;
   let bridgeOnline = false;
   let serverRunning = false;
   let serverMode: 'hu' | 'loopback' = 'hu';
@@ -68,6 +76,7 @@
   let idleTimer: number | null = null;
 
   $: running = mode === 'demo' ? demoRunning : bridgeOnline && serverRunning;
+  $: bridgeTarget = getBridgeTarget(platformId);
   $: trimmedSsid = wifiSsid.trim();
   $: qrPayload =
     trimmedSsid.length === 0
@@ -491,6 +500,11 @@
   }
 
   onMount(() => {
+    refineMacPlatform(platformId, (refined) => {
+      if (!userPickedPlatform) {
+        platformId = refined;
+      }
+    });
     document.addEventListener('fullscreenchange', onFullscreenChange);
     window.addEventListener('pointermove', resetIdleTimer, { passive: true });
     window.addEventListener('pointerdown', onWindowPointerDown);
@@ -525,6 +539,17 @@
         >
           Retry
         </button>
+        {#if !bridgeOnline}
+          <a
+            class="dl-pill-btn"
+            href={bridgeTarget.downloadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            download={bridgeTarget.filename}
+          >
+            Download
+          </a>
+        {/if}
       {/if}
       <button
         type="button"
@@ -548,6 +573,8 @@
     {status}
     {mode}
     {running}
+    {bridgeOnline}
+    {platformId}
     {hasFrame}
     {aspectW}
     {aspectH}
@@ -567,6 +594,14 @@
     on:clientIpChange={(e) => (clientIp = e.detail.value)}
     on:wifiSsidChange={(e) => handleWifiSsidInput(e.detail.value)}
     on:commitWifiSsid={(e) => handleCommitWifiSsid(e.detail.value)}
+    on:selectPlatform={(e) => {
+      userPickedPlatform = true;
+      platformId = e.detail.id;
+    }}
+    on:retryBridge={() => {
+      clearError();
+      client?.retryBridge();
+    }}
     on:connect={(e) => handleConnectPhone(e.detail.phoneHost)}
     on:start={handleStartExplicit}
     on:invalidIp={() => showError('Invalid IP', false, 'client')}
@@ -611,6 +646,8 @@
       {probePort}
       {maxStreamMb}
       {bridgeAddress}
+      downloadUrl={bridgeTarget.downloadUrl}
+      downloadFilename={bridgeTarget.filename}
       on:clientIpChange={(e) => (clientIp = e.detail.value)}
       on:commitClientIp={(e) => handleConnectPhone(e.detail.phoneHost)}
       on:wifiSsidChange={(e) => handleWifiSsidInput(e.detail.value)}
@@ -695,6 +732,29 @@
 
   .retry-btn:hover {
     filter: brightness(1.08);
+  }
+
+  .dl-pill-btn {
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    text-decoration: none;
+    background: rgba(42, 232, 255, 0.16);
+    color: var(--accent-cyan);
+    border: 1px solid rgba(42, 232, 255, 0.36);
+    flex-shrink: 0;
+    transition:
+      background 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .dl-pill-btn:hover {
+    background: rgba(42, 232, 255, 0.26);
+    border-color: rgba(42, 232, 255, 0.56);
   }
 
   .dismiss-btn {
