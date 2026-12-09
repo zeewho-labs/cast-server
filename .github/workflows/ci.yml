@@ -1,0 +1,178 @@
+# zeeho-cast-server 的持续集成。
+#
+# 全部 job 都跑在 ubuntu-latest（1x 计费）上，原因见下面各 job 的注释：
+# 本项目 Go 侧无 CGO 依赖，Wails 2.11 的 WebView2Loader 也已是纯 Go 实现，
+# 所以 windows/amd64 这个 target 可以从任意平台交叉编译，不需要 windows runner。
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一分支上只保留最新一次 CI，旧的直接取消。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WAILS_VERSION: v2.11.0
+  NODE_VERSION: '22'
+
+jobs:
+  test:
+    name: gofmt / vet / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          # 直接读 go.mod 的 go 指令，避免 Go 版本在两个地方各写一份。
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: 准备 frontend/dist 占位目录
+        run: |
+          # main.go 里有 //go:embed all:frontend/dist，而 frontend/dist 被 .gitignore 忽略，
+          # 因此全新 checkout 上任何 go 命令都会直接报：
+          #   main.go:13:12: pattern all:frontend/dist: no matching files found
+          # 这里放一个占位文件让根包能过编译。真正的前端产物由 frontend job 和 wails build 负责。
+          mkdir -p frontend/dist
+          touch frontend/dist/.gitkeep
+
+      - name: gofmt 检查
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未通过 gofmt，请在本地执行 gofmt -w ："
+            echo "$unformatted"
+            gofmt -d .
+            exit 1
+          fi
+          echo "gofmt 全部合规"
+
+      - name: go vet
+        # CGO_ENABLED=0 是必须的：根包在 linux 下会引入 wails 的 GTK/WebKit 绑定
+        # （internal/frontend/desktop/linux 里有 #cgo pkg-config: gtk+-3.0 webkit2gtk-4.0）。
+        # 关掉 cgo 之后这些文件被构建约束排除，runner 上就不用装 GTK 开发包。
+        run: CGO_ENABLED=0 go vet ./...
+
+      - name: go test -race
+        # -race 依赖 cgo，无法和上面的 CGO_ENABLED=0 共存；而开了 cgo 根包又要 GTK。
+        # 好在全部测试都在 internal/ 下，cmd/loopback 也是纯 Go（只 import stdlib + internal），
+        # 所以这里显式列包而不是 ./...。根包的可编译性由下面两个 crosscheck job 覆盖。
+        run: go test -race ./internal/... ./cmd/...
+
+  crosscheck-darwin:
+    name: darwin/${{ matrix.goarch }} 编译校验
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goarch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: 准备 frontend/dist 占位目录
+        run: |
+          mkdir -p frontend/dist
+          touch frontend/dist/.gitkeep
+
+      - name: 纯 Go 交叉编译校验
+        # darwin 方向只做纯 Go 编译校验，不做完整 wails build：
+        # .app 需要 CGO + WebKit + Xcode Command Line Tools，Linux runner 上没有 macOS SDK，
+        # 做不了完整构建。这一步能提前发现 darwin 相关的 Go 编译问题就够了，
+        # 真正的 .app 由 release 工作流里的 macos-latest job 产出。
+        run: CGO_ENABLED=0 GOOS=darwin GOARCH=${{ matrix.goarch }} go build ./...
+
+  crosscheck-windows:
+    name: windows/amd64 构建冒烟
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 将 GOPATH/bin 加入 PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 缓存 Wails CLI
+        id: cache-wails
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin/wails
+          key: wails-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.WAILS_VERSION }}
+
+      - name: 安装 Wails CLI
+        if: steps.cache-wails.outputs.cache-hit != 'true'
+        # go install pkg@version 会忽略当前 module 的 go.mod/go.sum，可以在任意目录执行。
+        # 版本固定，避免 CLI 自动升级把构建搞挂。
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: 安装前端依赖
+        # wails.json 的 frontend:install 是 npm install；这里先手工 npm ci 走 lockfile，
+        # 既保证可复现，也能吃到 setup-node 的 npm 缓存。
+        run: npm ci
+        working-directory: frontend
+
+      - name: wails build -platform windows/amd64（只验证能链接通，不上传产物）
+        # 这是真正的构建冒烟，而不是过去那种 GOOS=windows go build ./... 的纯 Go 校验。
+        # 之所以能在 Linux 上跑通完整的 Windows 构建，是因为整条链路都不依赖 Windows/macOS 专有工具：
+        #   1. 生成绑定：wails 用 -tags bindings 编译并运行一个「宿主平台」的临时二进制。
+        #      该 tag 下 internal/app/app_bindings.go 生效，依赖图里完全没有
+        #      internal/frontend/desktop/linux，所以不需要 GTK/WebKit。
+        #   2. 前端：npm，跨平台。
+        #   3. Windows 资源（.ico / .syso）：leaanthony/winicon + tc-hib/winres，都是纯 Go 库。
+        #   4. 最终链接：GOOS=windows GOARCH=amd64 且无 CGO。
+        # 每次 PR 都跑这一步，等于持续验证 release 工作流里「用 ubuntu 出 Windows 产物」这个前提。
+        run: wails build -platform windows/amd64 -clean
+
+      - name: 校验产物是 PE32+
+        run: |
+          file build/bin/zeeho-cast-server.exe
+          file build/bin/zeeho-cast-server.exe | grep -q 'PE32+ executable' || {
+            echo "产物不是 Windows PE32+ 可执行文件"
+            exit 1
+          }
+
+  frontend:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+        working-directory: frontend
+
+      - name: npm run build
+        # frontend/wailsjs/ 是提交进仓库的，所以前端可以脱离 wails CLI 独立构建。
+        run: npm run build
+        working-directory: frontend
+
+      - name: 确认产物存在
+        run: test -f frontend/dist/index.html

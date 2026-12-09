@@ -1,0 +1,323 @@
+# zeeho-cast-server 的构建产物 / 发布流水线。
+#
+# ── 为什么 job 矩阵长这样 ────────────────────────────────────────────────
+# 两个方向的可交叉编译性并不对称，实测结论：
+#
+#   windows/amd64  ✅ 可以从任意平台交叉编译。
+#                     本项目 Go 侧无 CGO 依赖，Wails 2.11 的 WebView2Loader 也已经是纯 Go 实现，
+#                     Windows 资源（.ico/.syso）由 leaanthony/winicon + tc-hib/winres 这两个纯 Go
+#                     库生成，绑定生成阶段用 -tags bindings 编译的宿主二进制也不碰 GTK/WebKit。
+#                     整条链路没有 Windows 专有工具，所以放在最便宜的 ubuntu-latest（1x 计费）上。
+#
+#   darwin/*       ❌ 无法交叉编译。
+#                     .app 需要 CGO + WebKit + Xcode Command Line Tools，只有 macOS SDK 能提供，
+#                     所以必须用 macos-latest runner。
+#
+# 因此这里不设 windows-latest 常态 job：Windows 的 .exe 由 ubuntu job 交叉编译产出，
+# 省掉 windows runner 的 2x 计费和一整轮 job 启动开销。
+# 唯一的例外是下面 tag 才触发的 NSIS 安装包 job，理由见该 job 的注释。
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 发版构建不允许被后续 push 打断，所以 cancel-in-progress 关掉。
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WAILS_VERSION: v2.11.0
+  NODE_VERSION: '22'
+
+jobs:
+  build-windows:
+    name: Windows .exe（ubuntu 交叉编译）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 将 GOPATH/bin 加入 PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 缓存 Wails CLI
+        id: cache-wails
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin/wails
+          key: wails-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.WAILS_VERSION }}
+
+      - name: 安装 Wails CLI
+        if: steps.cache-wails.outputs.cache-hit != 'true'
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: 计算版本号
+        id: meta
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="dev-${GITHUB_SHA:0:7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "版本号：$version"
+
+      - name: 安装前端依赖
+        run: npm ci
+        working-directory: frontend
+
+      - name: wails build -platform windows/amd64
+        # 不加 -nsis：makensis 在非 Windows runner 上不可靠（见 windows-installer job 的注释），
+        # 而且 wails 在 makensis 存在但执行失败时会让整个 build 退出非 0，
+        # 会连带把这里已经构建好的 .exe 一起搞没。
+        run: wails build -platform windows/amd64 -clean
+
+      - name: 重命名并校验产物
+        run: |
+          file build/bin/zeeho-cast-server.exe
+          file build/bin/zeeho-cast-server.exe | grep -q 'PE32+ executable' || {
+            echo "产物不是 Windows PE32+ 可执行文件"
+            exit 1
+          }
+          mv build/bin/zeeho-cast-server.exe \
+             "build/bin/zeeho-cast-server-${{ steps.meta.outputs.version }}-windows-amd64.exe"
+          ls -la build/bin
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zeeho-cast-server-windows-amd64
+          path: build/bin/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  build-macos:
+    name: macOS .app（macos-latest 原生构建）
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 将 GOPATH/bin 加入 PATH
+        run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 缓存 Wails CLI
+        id: cache-wails
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin/wails
+          key: wails-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.WAILS_VERSION }}
+
+      - name: 安装 Wails CLI
+        if: steps.cache-wails.outputs.cache-hit != 'true'
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+
+      - name: 计算版本号
+        id: meta
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="dev-${GITHUB_SHA:0:7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "版本号：$version"
+
+      - name: 安装前端依赖
+        run: npm ci
+        working-directory: frontend
+
+      - name: wails build -platform darwin/universal
+        # macos-latest 是 Apple Silicon，Xcode CLT 同时能 target x86_64，
+        # 所以 universal（arm64 + amd64 用 lipo 合并）可以一次出。
+        run: wails build -platform darwin/universal -clean
+
+      - name: 用 ditto 打包 .app
+        # 必须用 ditto -c -k --keepParent，不能用 zip -r：
+        # .app 是个 bundle，内部有符号链接和扩展属性（Frameworks/ 下尤其明显），
+        # zip -r 会把符号链接解引用、丢掉扩展属性和可执行位，解压出来的 .app 直接打不开。
+        # --keepParent 用来保住最外层 .app 目录本身。
+        run: |
+          cd build/bin
+          zip_name="zeeho-cast-server-${{ steps.meta.outputs.version }}-darwin-universal.zip"
+          ditto -c -k --keepParent zeeho-cast-server.app "$zip_name"
+          ls -la
+          echo "--- 架构确认 ---"
+          lipo -info zeeho-cast-server.app/Contents/MacOS/zeeho-cast-server
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zeeho-cast-server-darwin-universal
+          path: build/bin/*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-installer:
+    name: Windows NSIS 安装包（可选，仅 tag）
+    # 这是整条流水线里唯一的 windows-latest job，属于「为 NSIS 单独付的成本」：
+    #   - 只在 tag 触发时跑，日常 push / 手动出包都不会启动它，不产生常态 2x 计费；
+    #   - continue-on-error，失败不影响 release，最坏情况就是这次发版只有裸 .exe。
+    # 为什么不放到 ubuntu / macOS 上顺手做掉：
+    #   wails 的 -nsis 只是 shell out 去调 makensis，本身跨平台，但 makensis 本体不可靠。
+    #   本地实测 macOS（Homebrew makensis 3.12 / arm64）连一个 6 行的最小 .nsi 都会
+    #   libc++abi: std::bad_alloc 直接 abort；Linux 的 apt nsis 没有条件验证。
+    #   更麻烦的是 wails 在 makensis 存在但执行失败时会让整个 build 退出非 0，
+    #   等于用一个不确定的安装包步骤去赌已经构建好的 .exe，不划算。
+    #   所以安装包只在原生 Windows 上做，那里的 NSIS 是官方支持路径。
+    if: github.ref_type == 'tag'
+    continue-on-error: true
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 将 GOPATH/bin 加入 PATH
+        run: |
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        shell: pwsh
+
+      - name: 安装 Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@${{ env.WAILS_VERSION }}
+        shell: pwsh
+
+      - name: 确保 makensis 可用
+        # windows-latest 目前是 Windows Server 2025 镜像，NSIS 并不预装（镜像清单里没有），
+        # 但 Chocolatey 是预装的，所以用 choco 补上，并把默认安装目录塞进 PATH。
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+        shell: pwsh
+
+      - name: 安装前端依赖
+        run: npm ci
+        working-directory: frontend
+        shell: pwsh
+
+      - name: wails build -nsis
+        run: wails build -platform windows/amd64 -clean -nsis
+        shell: pwsh
+
+      - name: 确认安装包已生成
+        # wails 在找不到 makensis 时只打 warning 并正常返回，所以这里显式检查一下，
+        # 否则会安静地上传一个空产物。
+        run: |
+          Get-ChildItem build\bin
+          if (-not (Test-Path "build\bin\zeeho-cast-server-amd64-installer.exe")) {
+            throw "NSIS 安装包未生成"
+          }
+        shell: pwsh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zeeho-cast-server-windows-amd64-installer
+          path: build/bin/*installer.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: 发布 GitHub Release
+    needs: [build-windows, build-macos, windows-installer]
+    # always() 是为了让 windows-installer 失败/跳过时这个 job 仍然能跑；
+    # 真正的门槛是两个 build job 必须成功。
+    if: >-
+      always()
+      && github.ref_type == 'tag'
+      && needs.build-windows.result == 'success'
+      && needs.build-macos.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 下载全部产物
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          pattern: zeeho-cast-server-*
+          merge-multiple: true
+
+      - name: 生成校验和
+        run: |
+          cd dist
+          ls -la
+          # 先写到 dist 外面再挪回来：只要 SHA256SUMS 已经存在（比如重跑复用了工作区），
+          # * 就会把它自己也匹配进去，得到一条自指的哈希。写到 dist 外面可以彻底规避。
+          sha256sum -- * > "${RUNNER_TEMP}/SHA256SUMS"
+          mv "${RUNNER_TEMP}/SHA256SUMS" ./SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ## ZEEHO Cast Server ${{ github.ref_name }}
+
+            EasyConnection / ZEEHO 投屏协议测试服务端（车机 HU 模拟器 + 手机模拟器）。
+
+            ### 产物说明
+
+            | 文件 | 平台 | 说明 |
+            | --- | --- | --- |
+            | `*-darwin-universal.zip` | macOS | Universal（Apple Silicon + Intel），解压得到 `.app` |
+            | `*-windows-amd64.exe` | Windows x64 | 免安装单文件，由 Linux runner 交叉编译产出 |
+            | `*-amd64-installer.exe` | Windows x64 | NSIS 安装包（可选产物，可能缺失） |
+
+            ### macOS 首次打开
+
+            产物**没有做代码签名和公证**（没有开发者证书），Gatekeeper 会拦。二选一：
+
+            - 在 Finder 里右键点 `.app` → 「打开」→ 再次确认「打开」；
+            - 或者命令行去掉隔离属性：
+
+            ```bash
+            xattr -dr com.apple.quarantine /path/to/zeeho-cast-server.app
+            ```
+
+            ### Windows 说明
+
+            - `.exe` 是交叉编译产出的，不需要 Windows 机器参与构建。
+            - 运行需要系统装有 WebView2 Runtime（Win11 及打过补丁的 Win10 自带）。
+            - 首次运行会弹防火墙授权，**必须允许「专用网络」**，否则真机连不进来。
+
+            ### 校验
+
+            `SHA256SUMS` 里是全部产物的 SHA-256。
