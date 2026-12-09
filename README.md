@@ -1,9 +1,9 @@
-# ZEEHO Cast Server
+# Cast Server
 
 [![CI](https://github.com/zeewho-labs/cast-server/actions/workflows/ci.yml/badge.svg)](https://github.com/zeewho-labs/cast-server/actions/workflows/ci.yml)
 [![Deploy GitHub Pages](https://github.com/zeewho-labs/cast-server/actions/workflows/pages.yml/badge.svg)](https://github.com/zeewho-labs/cast-server/actions/workflows/pages.yml)
 
-**EasyConnection / ZEEHO 投屏协议浏览器 Wasm 渲染服务端** — 将车机（Head Unit）协议栈与高性能浏览器渲染解耦：宿主机运行零 CGO、零 Wails 的 Go 无头网桥（`cmd/web`），浏览器端在独立 Web Worker 内完成零分配 Go `wasip1/wasm` 码流解析、WebCodecs 硬件解码与 WebGL2 零拷贝呈像。
+**EasyConnection 投屏协议浏览器 Wasm 渲染服务端** — 将车机（Head Unit）协议栈与高性能浏览器渲染解耦：宿主机运行零 CGO、零 Wails 的 Go 无头网桥（`cmd/web`），浏览器端在独立 Web Worker 内完成零分配 Go `wasip1/wasm` 码流解析、WebCodecs 硬件解码与 WebGL2 零拷贝呈像。
 
 - **在线体验（GitHub Pages）**：<https://zeewho-labs.github.io/cast-server/>
 
@@ -13,8 +13,8 @@
 
 - **Go `wasip1/wasm` 零分配核心**：基于 Go 原生 `-buildmode=c-shared` + `//go:wasmexport` 构建，全部热路径缓冲固定在静态线性内存（`.bss`），`0 B/op`、`0 allocs/op`，支持 Annex-B 3B/4B 起始码解析、Baseline/Main/High SPS Exp-Golomb 裁切宽高提取、`avcC` 动态重建、IDR 门控与 96B 实时遥测。
 - **WebCodecs + WebGL2 零拷贝渲染**：独立 Web Worker 独占 WebSocket、Wasm、`VideoDecoder` 与 `OffscreenCanvas`（WebGL2 `texImage2D` 直传 `VideoFrame`，自动回退 Canvas2D），**无 `SharedArrayBuffer` / COOP-COEP 依赖**，可直接托管于 GitHub Pages。
-- **极简自解释座舱 UI**：4 个轻量 Svelte 组件构成满屏 OBD/座舱黑镜视口、动态宽高比阳极氧化边框、2 Hz 氛围背光采样、自动淡出底部悬浮 HUD 胶囊，界面零提示文案、零悬浮 tooltip。
-- **兼容官版 ZEEHO 3.0.5 扫码直连**：待机画面内置纯离线 ISO/IEC 18004 高对比度二维码，使用官方 ZEEHO App「扫一扫」即可自动入网并发现投屏服务。
+- **极简自解释座舱 UI**：轻量化 Svelte 组件构成满屏黑镜视口、动态宽高比阳极氧化边框、2 Hz 氛围背光采样、自动淡出底部悬浮 HUD 胶囊，界面零提示文案、零悬浮 tooltip。
+- **兼容官版 App 扫码直连**：待机画面内置纯离线 ISO/IEC 18004 高对比度二维码，使用官方 App「扫一扫」即可自动入网并发现投屏服务。
 - **多路径发现与反向触控**：支持局域网 mDNS 自动广播（`EasyConn._EasyConn._tcp`）+ TCP 探针学习、同机 iOS Simulator `AllowSelfProbe`、以及前端一键指定目标 `Client IP`；支持画布直触反向回注（`down`/`move`/`up` -> EasyConn `REQ_SCREEN_EVENT(32)`）与 GPU 涟漪反馈。
 - **锁屏高可用韧性**：单槽 `pendingFrame` 杜绝 `VideoFrame` 泄漏，背压丢帧直达关键帧（`wasm_arm_idr_gate`），支持 `FlagStreamReset` 会话重建、动态 SPS/PPS 变更无缝重配与 `VideoDecoder` 异常自愈。
 
@@ -79,15 +79,15 @@ cd frontend && npm ci && npm run dev
 
 ### 1. 官方 App 扫码投屏（待机页 QR）
 
-待机界面在 `HU` 模式下自动呈现兼容 **官方 ZEEHO 3.0.5**（`CFMotoplayInternalLib`）、`EasyConnIPAClient` 与 `ZeewhoApp` 的标准链接二维码（纯离线前端生成，无任何外部 CDN 请求）：
+待机界面在 `HU` 模式下自动呈现兼容 **官方 App** 与 `ZeewhoApp` 的标准 `action=9` 配网投屏链接二维码（纯离线前端生成，无任何外部 CDN 请求），包含以下查询参数结构：
 
 ```text
-https://zhbackend.zeehoev.com/app_download/?modelid=49901&sn=ZEEHO-CAST&action=9&ssid=<SSID>&pwd=<PWD>&auth=wpa2-psk&mac=<MAC>&name=<SSID>
+?modelid=49901&sn=<SN>&action=9&ssid=<SSID>&pwd=<PWD>&auth=wpa2-psk&mac=<MAC>&name=<SSID>
 ```
 
 - **严格 RFC 3986 编码**：所有参数值按 `%20` / `%2B` / `%23` / `%3A` 百分号编码，保留密码中的 `+`、`#` 与 UTF-8 中文字符原样不变。
-- **同 Wi-Fi 免填密码兼容**：官方 ZEEHO 3.0.5 的 `isCurrentWifiSSIDValid:` 强制校验 `ssid` 与 `pwd` 均非空；当手机已连在同一 Wi-Fi 且未填写密码时，默认写入 8 位占位 `pwd=00000000`，扫码后 App 识别「已在目标 Wi-Fi」即直接进入 mDNS 发现并起投。如需手机自动加入热点，可在设置浮层 `Pass` 或 `-wifi-pass` 填入真实密码。
-- **凭据安全隔离**：`Pass` 仅存于内存（不写入 `localStorage`）；`/api/health`、`/api/metrics` 与 `window.__ZEEHO_TELEMETRY__` 均**不暴露** `qrPayload` 或 `wifiPassword`。
+- **同 Wi-Fi 免填密码兼容**：官方 App 扫码校验要求 `ssid` 与 `pwd` 均非空；当手机已连在同一 Wi-Fi 且未填写密码时，默认写入 8 位占位 `pwd=00000000`，扫码后 App 识别「已在目标 Wi-Fi」即直接进入 mDNS 发现并起投。如需手机自动加入热点，可在设置浮层 `Pass` 或 `-wifi-pass` 填入真实密码。
+- **凭据安全隔离**：`Pass` 仅存于内存（不写入 `localStorage`）；`/api/health`、`/api/metrics` 与前端遥测对象均**不暴露** `qrPayload` 或 `wifiPassword`。
 
 ### 2. 局域网自动发现（mDNS + TCP 探针）
 
@@ -123,7 +123,7 @@ Main Thread (Svelte 3 极简座舱 UI: CastStage · HudCapsule · SettingsPopove
 ```
 
 ```text
-zeeho-cast-server/
+cast-server/
 ├── cmd/
 │   ├── web/main.go               # 无头 HTTP + Binary WebSocket 网桥入口（主产物 bin/zeeho-web）
 │   ├── serve/main.go             # 纯 CLI 常驻车机/手机模拟器（无 Web UI）
@@ -162,9 +162,7 @@ zeeho-cast-server/
 
 ## 参数、协议与构建命令
 
-### `zeeho-web` 常用参数与环境变量
-
-优先级：命令行参数 > 环境变量 > 默认值。
+### `zeeho-web` 常用启动参数
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
@@ -185,8 +183,6 @@ zeeho-cast-server/
 | `-record` / `-out` / `-max-stream-mb` | `false` / 系统默认 / `512` | 是否落盘录制 `.h264`、目录与单文件上限（MB） |
 | `-ssid` / `-wifi-pass` / `-wifi-auth` | `""` / `""` / `wpa2-psk` | 官方扫码二维码 Wi-Fi SSID、密码与认证方式 |
 | `-level` | `info` | 日志级别：`debug` \| `info` \| `warn` \| `error` |
-
-环境变量：`ZEEHO_CAST_WIFI_SSID`、`ZEEHO_CAST_WIFI_PASS`、`ZEEHO_CAST_PHONE_HOST`、`ZEEHO_CAST_PHONE_POLICY`（`learnFirst`/`manualFirst`/`learnOnly`/`manualOnly`）、`ZEEHO_CAST_PROBE_BIND`、`ZEEHO_CAST_DIAL_BIND`。
 
 ### HTTP 接口与 WebSocket 线协议（`/ws`）
 
