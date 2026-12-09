@@ -7,6 +7,8 @@
   export let mode: CastMode = 'hu';
   export let bridgeOnline = false;
   export let clientIp = '';
+  export let wifiSsid = '';
+  export let wifiPassword = '';
   export let probePort = 10930;
   export let maxStreamMb = 512;
   export let bridgeAddress = '127.0.0.1:8080';
@@ -14,6 +16,10 @@
   const dispatch = createEventDispatcher<{
     clientIpChange: { value: string };
     commitClientIp: { phoneHost: string };
+    wifiSsidChange: { value: string };
+    commitWifiSsid: { value: string };
+    wifiPassChange: { value: string };
+    commitWifiPass: { value: string };
     commitPort: { probePort: number };
     commitMaxMb: { maxStreamMb: number };
     commitBridge: { address: string };
@@ -27,7 +33,10 @@
   let portFocused = false;
   let maxFocused = false;
   let bridgeFocused = false;
+  let showPass = false;
   let lastCommittedClient = clientIp;
+  let lastCommittedSsid = wifiSsid;
+  let lastCommittedPass = wifiPassword;
   let skipNextBlur = false;
   let invalidIpFlash = false;
 
@@ -64,6 +73,47 @@
     lastCommittedClient = '';
     dispatch('clientIpChange', { value: '' });
     dispatch('commitClientIp', { phoneHost: '' });
+  }
+
+  function onSsidInput(ev: Event): void {
+    dispatch('wifiSsidChange', {
+      value: (ev.currentTarget as HTMLInputElement).value,
+    });
+  }
+
+  function commitSsid(force = false): void {
+    const trimmed = wifiSsid.trim();
+    if (!force && trimmed === lastCommittedSsid) {
+      return;
+    }
+    lastCommittedSsid = trimmed;
+    dispatch('commitWifiSsid', { value: trimmed });
+  }
+
+  function clearSsid(): void {
+    lastCommittedSsid = '';
+    dispatch('wifiSsidChange', { value: '' });
+    dispatch('commitWifiSsid', { value: '' });
+  }
+
+  function onPassInput(ev: Event): void {
+    dispatch('wifiPassChange', {
+      value: (ev.currentTarget as HTMLInputElement).value,
+    });
+  }
+
+  function commitPass(force = false): void {
+    if (!force && wifiPassword === lastCommittedPass) {
+      return;
+    }
+    lastCommittedPass = wifiPassword;
+    dispatch('commitWifiPass', { value: wifiPassword });
+  }
+
+  function clearPass(): void {
+    lastCommittedPass = '';
+    dispatch('wifiPassChange', { value: '' });
+    dispatch('commitWifiPass', { value: '' });
   }
 
   function commitPort(): void {
@@ -141,7 +191,7 @@
         {#if clientIp.length > 0}
           <button
             type="button"
-            class="inline-clear"
+            class="inline-icon"
             aria-label="Clear"
             on:click={clearClient}
           >
@@ -157,7 +207,102 @@
         {/if}
       </div>
 
-      <!-- Row 2: Port -->
+      <!-- Row 2: SSID (always enabled) -->
+      <label class="row-label" for="pop-wifi-ssid">SSID</label>
+      <div class="input-wrap">
+        <input
+          id="pop-wifi-ssid"
+          class="field-input mono"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="SSID"
+          value={wifiSsid}
+          on:focus={() => (lastCommittedSsid = wifiSsid.trim())}
+          on:input={onSsidInput}
+          on:blur={() => handleBlur(() => commitSsid(false))}
+          on:keydown={(e) => handleKeyDown(e, () => commitSsid(true))}
+        />
+        {#if wifiSsid.length > 0}
+          <button
+            type="button"
+            class="inline-icon"
+            aria-label="Clear"
+            on:click={clearSsid}
+          >
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+              <path
+                d="M3 3L9 9M9 3L3 9"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        {/if}
+      </div>
+
+      <!-- Row 3: Pass (always enabled, memory-only) -->
+      <label class="row-label" for="pop-wifi-pass">Pass</label>
+      <div class="input-wrap">
+        <input
+          id="pop-wifi-pass"
+          class="field-input mono"
+          type={showPass ? 'text' : 'password'}
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="Optional"
+          value={wifiPassword}
+          on:focus={() => (lastCommittedPass = wifiPassword)}
+          on:input={onPassInput}
+          on:blur={() => handleBlur(() => commitPass(false))}
+          on:keydown={(e) => handleKeyDown(e, () => commitPass(true))}
+        />
+        {#if wifiPassword.length > 0}
+          <button
+            type="button"
+            class="inline-icon"
+            aria-label="Clear"
+            on:click={clearPass}
+          >
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none">
+              <path
+                d="M3 3L9 9M9 3L3 9"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="inline-eye"
+          class:active={showPass}
+          aria-label="Toggle password"
+          aria-pressed={showPass}
+          on:click={() => (showPass = !showPass)}
+        >
+          <svg viewBox="0 0 14 14" width="12" height="12" fill="none">
+            <path
+              d="M1.4 7C2.6 4.7 4.6 3.5 7 3.5C9.4 3.5 11.4 4.7 12.6 7C11.4 9.3 9.4 10.5 7 10.5C4.6 10.5 2.6 9.3 1.4 7Z"
+              stroke="currentColor"
+              stroke-width="1.25"
+            />
+            <circle cx="7" cy="7" r="1.6" stroke="currentColor" stroke-width="1.25" />
+            {#if !showPass}
+              <path
+                d="M2.4 11.6L11.6 2.4"
+                stroke="currentColor"
+                stroke-width="1.25"
+                stroke-linecap="round"
+              />
+            {/if}
+          </svg>
+        </button>
+      </div>
+
+      <!-- Row 4: Port -->
       <label class="row-label" for="pop-port">Port</label>
       <div class="input-wrap" class:disabled={netLocked}>
         <input
@@ -178,7 +323,7 @@
         />
       </div>
 
-      <!-- Row 3: Max MB -->
+      <!-- Row 5: Max MB -->
       <label class="row-label" for="pop-max">Max</label>
       <div class="input-wrap" class:disabled={netLocked}>
         <input
@@ -200,7 +345,7 @@
         <span class="unit-suffix mono">MB</span>
       </div>
 
-      <!-- Row 4: Bridge -->
+      <!-- Row 6: Bridge -->
       <label class="row-label" for="pop-bridge">Bridge</label>
       <div class="input-wrap">
         <input
@@ -272,7 +417,7 @@
   .input-wrap {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     height: 28px;
     padding: 0 8px;
     border-radius: 8px;
@@ -311,7 +456,7 @@
     color: var(--ink-muted);
   }
 
-  .inline-clear {
+  .inline-icon {
     width: 16px;
     height: 16px;
     border-radius: 50%;
@@ -322,9 +467,25 @@
     flex-shrink: 0;
   }
 
-  .inline-clear:hover {
+  .inline-icon:hover {
     color: var(--ink-primary);
     background: rgba(255, 255, 255, 0.14);
+  }
+
+  .inline-eye {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    color: var(--ink-muted);
+    flex-shrink: 0;
+    transition: color 140ms ease;
+  }
+
+  .inline-eye:hover,
+  .inline-eye.active {
+    color: var(--accent-cyan);
   }
 
   .unit-suffix {

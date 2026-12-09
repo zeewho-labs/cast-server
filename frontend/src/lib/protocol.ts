@@ -15,10 +15,12 @@ export const TOUCH_MOVE = 3;
 export const TOUCH_KEY = 4;
 
 export const BRIDGE_STORAGE_KEY = 'zeeho.bridge';
+export const WIFI_SSID_STORAGE_KEY = 'zeeho.wifiSsid';
 
 export type CastStatus = 'idle' | 'listening' | 'connecting' | 'streaming' | 'error';
 export type CastMode = 'hu' | 'loopback' | 'demo';
 export type BridgeMode = 'hu' | 'loopback';
+export type WifiSsidSource = 'auto' | 'manual' | 'empty';
 
 const STATUS_BY_CODE: readonly CastStatus[] = [
   'idle',
@@ -63,6 +65,11 @@ export interface ServerStateMsg {
   captureH: number;
   config: BridgeConfig;
   error: string;
+  wifiSsid?: string;
+  wifiSsidSource?: WifiSsidSource;
+  wifiPasswordSet?: boolean;
+  qrMac?: string;
+  qrPayload?: string;
 }
 
 export interface ServerErrorMsg {
@@ -311,4 +318,39 @@ export function splitEndpoint(endpoint: string): { host: string; port: string } 
     host: endpoint.slice(0, idx),
     port: endpoint.slice(idx + 1),
   };
+}
+
+export function encodeRFC3986(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase()
+  );
+}
+
+export function buildOfficialQRPayload(
+  ssid: string,
+  password = '',
+  auth = 'wpa2-psk',
+  mac = '02:00:00:00:00:01',
+  sn = 'ZEEHO-CAST'
+): string {
+  const cleanSsid = ssid.trim();
+  if (!cleanSsid) return '';
+  const cleanAuth = auth.trim() || 'wpa2-psk';
+  const authLower = cleanAuth.toLowerCase();
+  const effectivePwd =
+    password || (authLower === 'open' || authLower === 'none' ? '' : '00000000');
+  const cleanMac = mac.trim().toUpperCase() || '02:00:00:00:00:01';
+  const cleanSn = sn.trim() || 'ZEEHO-CAST';
+
+  return (
+    'https://zhbackend.zeehoev.com/app_download/?modelid=49901' +
+    `&sn=${encodeRFC3986(cleanSn)}` +
+    '&action=9' +
+    `&ssid=${encodeRFC3986(cleanSsid)}` +
+    `&pwd=${encodeRFC3986(effectivePwd)}` +
+    `&auth=${encodeRFC3986(cleanAuth)}` +
+    `&mac=${encodeRFC3986(cleanMac)}` +
+    `&name=${encodeRFC3986(cleanSsid)}`
+  );
 }

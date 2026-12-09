@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -84,6 +85,11 @@ func newTestServer(t *testing.T, configure func(*session.Config), opts Options) 
 				{Iface: "en1", IP: "192.168.1.10", Port: port, Tunnel: false},
 				{Iface: "utun4", IP: "100.64.0.9", Port: port, Tunnel: true},
 			}
+		}
+	}
+	if opts.DetectSSID == nil {
+		opts.DetectSSID = func(context.Context) (string, session.SSIDState) {
+			return "", session.SSIDUnavailable
 		}
 	}
 
@@ -971,6 +977,120 @@ func TestLoopbackDeadlinePacingReaches60FPS(t *testing.T) {
 	if fps < 56.0 {
 		t.Fatalf("deadline-paced loopback FPS = %.2f (frames=%d over %.3fs), want >= 56.0 fps",
 			fps, endFrames-startFrames, elapsed)
+	}
+}
+
+func TestQRWifiHotConfigAndMetricsSecurityHygiene(t *testing.T) {
+	_, eng, ts := newTestServer(t, func(cfg *session.Config) {
+		cfg.Mode = session.ModeHU
+		cfg.AdvertiseMDNS = false
+	}, Options{
+		QRMAC: "aa:bb:cc:dd:ee:ff",
+		DetectSSID: func(context.Context) (string, session.SSIDState) {
+			return "AutoOffice", session.SSIDOther
+		},
+	})
+
+	if err := eng.Start(); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	startedAt := eng.Snapshot().StartedAt
+	if startedAt == 0 {
+		t.Fatal("expected non-zero StartedAt")
+	}
+
+	conn, _, err := dialTestWS(t, ts, "")
+	if err != nil {
+		t.Fatalf("dial WS: %v", err)
+	}
+	defer conn.Close()
+
+	// 1. Auto-detected OS SSID arrives with default 00000000 password placeholder.
+	autoSt := readNextState(t, conn, 2*time.Second, func(st StateMessage) bool {
+		return st.WifiSSID == "AutoOffice"
+	})
+	if autoSt.WifiSSIDSource != "auto" || autoSt.WifiPasswordSet || autoSt.QRMAC != "AA:BB:CC:DD:EE:FF" {
+		t.Fatalf("unexpected auto QR state: ssid=%q src=%q passSet=%v mac=%q",
+			autoSt.WifiSSID, autoSt.WifiSSIDSource, autoSt.WifiPasswordSet, autoSt.QRMAC)
+	}
+	wantAutoQR := "https://zhbackend.zeehoev.com/app_download/?modelid=49901&sn=ZEEHO-CAST&action=9&ssid=AutoOffice&pwd=00000000&auth=wpa2-psk&mac=AA%3ABB%3ACC%3ADD%3AEE%3AFF&name=AutoOffice"
+	if autoSt.QRPayload != wantAutoQR {
+		t.Fatalf("auto qrPayload mismatch:\n  got:  %s\n  want: %s", autoSt.QRPayload, wantAutoQR)
+	}
+
+	// 2. Hot update wifiSsid + wifiPassword while HU is running -> must NOT restart HU.
+	const secretPass = "test+pass#1"
+	if err := conn.WriteJSON(map[string]any{
+		"cmd":          "config",
+		"wifiSsid":     "ZEEHO-DEV",
+		"wifiPassword": secretPass,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hotSt := readNextState(t, conn, 2*time.Second, func(st StateMessage) bool {
+		return st.WifiSSID == "ZEEHO-DEV" && st.WifiPasswordSet
+	})
+	if hotSt.WifiSSIDSource != "manual" || !hotSt.Running {
+		t.Fatalf("unexpected hot QR state: %+v", hotSt)
+	}
+	wantHotQR := "https://zhbackend.zeehoev.com/app_download/?modelid=49901&sn=ZEEHO-CAST&action=9&ssid=ZEEHO-DEV&pwd=test%2Bpass%231&auth=wpa2-psk&mac=AA%3ABB%3ACC%3ADD%3AEE%3AFF&name=ZEEHO-DEV"
+	if hotSt.QRPayload != wantHotQR {
+		t.Fatalf("hot qrPayload mismatch:\n  got:  %s\n  want: %s", hotSt.QRPayload, wantHotQR)
+	}
+	if !eng.Running() || eng.Snapshot().StartedAt != startedAt {
+		t.Fatalf("hot wifiSsid/wifiPassword config restarted HU! before=%d after=%d running=%v",
+			startedAt, eng.Snapshot().StartedAt, eng.Running())
+	}
+
+	// 3. Security hygiene: /api/metrics exposes wifiSsid, wifiSsidSource, qrReady ONLY (no qrPayload / password).
+	mResp, err := http.Get(ts.URL + "/api/metrics")
+	if err != nil {
+		t.Fatalf("GET /api/metrics: %v", err)
+	}
+	mBody, _ := io.ReadAll(mResp.Body)
+	_ = mResp.Body.Close()
+	mStr := string(mBody)
+	for _, forbidden := range []string{"qrPayload", "wifiPassword", secretPass, "test%2Bpass%231"} {
+		if strings.Contains(mStr, forbidden) {
+			t.Fatalf("/api/metrics leaked forbidden token %q: %s", forbidden, mStr)
+		}
+	}
+	var m MetricsResponse
+	if err := json.Unmarshal(mBody, &m); err != nil {
+		t.Fatalf("unmarshal /api/metrics: %v", err)
+	}
+	if m.WifiSSID != "ZEEHO-DEV" || m.WifiSSIDSource != "manual" || !m.QRReady {
+		t.Fatalf("unexpected /api/metrics QR fields: ssid=%q src=%q ready=%v", m.WifiSSID, m.WifiSSIDSource, m.QRReady)
+	}
+
+	hResp, err := http.Get(ts.URL + "/api/health")
+	if err != nil {
+		t.Fatalf("GET /api/health: %v", err)
+	}
+	hBody, _ := io.ReadAll(hResp.Body)
+	_ = hResp.Body.Close()
+	for _, forbidden := range []string{"qrPayload", "wifiPassword", secretPass} {
+		if strings.Contains(string(hBody), forbidden) {
+			t.Fatalf("/api/health leaked forbidden token %q: %s", forbidden, string(hBody))
+		}
+	}
+
+	// 4. Clearing wifiSsid + wifiPassword hot clears qrPayload & qrReady without restarting HU.
+	if err := conn.WriteJSON(map[string]any{
+		"cmd":          "config",
+		"wifiSsid":     "",
+		"wifiPassword": "",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clearedSt := readNextState(t, conn, 2*time.Second, func(st StateMessage) bool {
+		return st.WifiSSID == "" && st.WifiSSIDSource == "empty"
+	})
+	if clearedSt.QRPayload != "" || clearedSt.WifiPasswordSet {
+		t.Fatalf("cleared QR state still populated: payload=%q passSet=%v", clearedSt.QRPayload, clearedSt.WifiPasswordSet)
+	}
+	if eng.Snapshot().StartedAt != startedAt {
+		t.Fatalf("clearing wifiSsid restarted HU! before=%d after=%d", startedAt, eng.Snapshot().StartedAt)
 	}
 }
 

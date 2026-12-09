@@ -924,6 +924,8 @@ function publishTelemetry(): void {
       inDemo ? firstFrameMs : lastServerMetrics?.firstFrameMs || firstFrameMs,
     lastFrameAtMs,
     updatedAtMs: nowMs,
+    qrReady: false,
+    qrSsid: '',
   };
 
   self.postMessage({

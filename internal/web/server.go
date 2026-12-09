@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -43,6 +44,18 @@ type Options struct {
 	MetricsPeriod time.Duration
 	// ListEndpoints allows tests to inject deterministic network interface lists.
 	ListEndpoints func(port int) []EndpointInfo
+	// WifiSSID overrides host OS Wi-Fi SSID auto-detection for the official QR link.
+	WifiSSID string
+	// WifiPassword supplies an optional Wi-Fi password for the official QR link.
+	WifiPassword string
+	// WifiAuth configures the QR auth query parameter (defaults to "wpa2-psk").
+	WifiAuth string
+	// QRSN configures the QR sn query parameter (defaults to "ZEEHO-CAST").
+	QRSN string
+	// QRMAC overrides primary non-tunnel LAN NIC MAC detection for the QR link.
+	QRMAC string
+	// DetectSSID allows tests to inject deterministic host Wi-Fi SSID lookup.
+	DetectSSID func(ctx context.Context) (string, session.SSIDState)
 }
 
 // Server bridges an internal/engine.Engine to browser clients over HTTP + WebSocket.
@@ -63,13 +76,21 @@ type Server struct {
 	userPhoneHost    string
 	defaultMDNS      bool
 	huPullIntervalMs int
+	wifiSSID         string
+	wifiSSIDSource   string
+	wifiPassword     string
+	wifiAuth         string
+	qrMAC            string
+	qrSN             string
 
 	stateMu       sync.Mutex
 	lastStateHash string
 
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	stopCh     chan struct{}
+	stopOnce   sync.Once
+	wg         sync.WaitGroup
 }
 
 // NewServer constructs a Server, attaches non-blocking hooks to eng, and starts
@@ -81,6 +102,10 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 	listFn := opts.ListEndpoints
 	if listFn == nil {
 		listFn = discoverLocalEndpoints
+	}
+	detectSSIDFn := opts.DetectSSID
+	if detectSSIDFn == nil {
+		detectSSIDFn = discovery.CurrentSSID
 	}
 
 	cfg := eng.Config()
@@ -102,6 +127,28 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 		}
 	}
 
+	wifiSSID := strings.TrimSpace(opts.WifiSSID)
+	wifiSSIDSource := "empty"
+	if wifiSSID != "" {
+		wifiSSIDSource = "manual"
+	}
+	wifiAuth := strings.TrimSpace(opts.WifiAuth)
+	if wifiAuth == "" {
+		wifiAuth = DefaultQRAuth
+	}
+	qrMAC := strings.TrimSpace(opts.QRMAC)
+	if qrMAC != "" {
+		qrMAC = normalizeQRMAC(qrMAC)
+	} else {
+		qrMAC = primaryLANMAC()
+	}
+	qrSN := strings.TrimSpace(opts.QRSN)
+	if qrSN == "" {
+		qrSN = DefaultQRSN
+	}
+
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+
 	s := &Server{
 		eng:              eng,
 		hub:              NewHub(),
@@ -111,6 +158,14 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 		userPhoneHost:    userPhoneHost,
 		defaultMDNS:      defaultMDNS,
 		huPullIntervalMs: huPullMs,
+		wifiSSID:         wifiSSID,
+		wifiSSIDSource:   wifiSSIDSource,
+		wifiPassword:     opts.WifiPassword,
+		wifiAuth:         wifiAuth,
+		qrMAC:            qrMAC,
+		qrSN:             qrSN,
+		stopCtx:          stopCtx,
+		stopCancel:       stopCancel,
 		stopCh:           make(chan struct{}),
 	}
 	s.isLoopback.Store(cfg.Mode == session.ModeLoopback)
@@ -141,7 +196,34 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 	s.wg.Add(1)
 	go s.metricsLoop()
 
+	if wifiSSID == "" {
+		s.wg.Add(1)
+		go s.detectInitialSSID(detectSSIDFn)
+	}
+
 	return s
+}
+
+func (s *Server) detectInitialSSID(detect func(ctx context.Context) (string, session.SSIDState)) {
+	defer s.wg.Done()
+	ctx, cancel := context.WithTimeout(s.stopCtx, 2*time.Second)
+	defer cancel()
+	ssid, _ := detect(ctx)
+	ssid = strings.TrimSpace(ssid)
+	if ssid == "" || s.stopCtx.Err() != nil {
+		return
+	}
+	s.prefMu.Lock()
+	updated := false
+	if s.wifiSSIDSource == "empty" && s.wifiSSID == "" {
+		s.wifiSSID = ssid
+		s.wifiSSIDSource = "auto"
+		updated = true
+	}
+	s.prefMu.Unlock()
+	if updated {
+		s.broadcastState(true)
+	}
 }
 
 // Hub returns the underlying WebSocket fan-out hub.
@@ -153,6 +235,7 @@ func (s *Server) Handler() http.Handler { return s.mux }
 // Close stops background tickers and closes all active WebSocket clients.
 func (s *Server) Close() {
 	s.stopOnce.Do(func() {
+		s.stopCancel()
 		close(s.stopCh)
 	})
 	s.wg.Wait()
@@ -357,6 +440,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		PhoneSource:    st.PhoneSource,
 		CaptureW:       st.CaptureW,
 		CaptureH:       st.CaptureH,
+		WifiSSID:       st.WifiSSID,
+		WifiSSIDSource: st.WifiSSIDSource,
+		QRReady:        st.QRPayload != "",
 		Frames:         snap.Stats.Frames,
 		Bytes:          snap.Stats.Bytes,
 		IDRCount:       snap.Stats.IDRCount,
@@ -689,6 +775,31 @@ func (s *Server) handleConfigCmd(c *Client, cmd ControlCommand) {
 		return
 	}
 
+	// Hot QR / Wi-Fi metadata updates: apply immediately under prefMu without
+	// ever stopping or restarting the HU engine.
+	if cmd.WifiSSID != nil || cmd.WifiPassword != nil {
+		s.prefMu.Lock()
+		if cmd.WifiSSID != nil {
+			ssid := strings.TrimSpace(*cmd.WifiSSID)
+			s.wifiSSID = ssid
+			if ssid != "" {
+				s.wifiSSIDSource = "manual"
+			} else {
+				s.wifiSSIDSource = "empty"
+			}
+		}
+		if cmd.WifiPassword != nil {
+			s.wifiPassword = *cmd.WifiPassword
+		}
+		s.prefMu.Unlock()
+	}
+
+	// If only Wi-Fi/QR metadata fields were sent, broadcast updated state right away.
+	if cmd.PhoneHost == nil && cmd.ProbePort == nil && cmd.MaxStreamMB == nil && cmd.RecordStream == nil {
+		s.broadcastState(true)
+		return
+	}
+
 	cfg := s.eng.Config()
 	wasRunning := s.eng.Running()
 	netChanged := false
@@ -874,24 +985,40 @@ func (s *Server) buildStateMessage(snap session.Snapshot) StateMessage {
 		phoneHostCfg = s.getUserPhoneHost()
 	}
 
+	s.prefMu.RLock()
+	wifiSSID := s.wifiSSID
+	wifiSSIDSource := s.wifiSSIDSource
+	wifiPassword := s.wifiPassword
+	wifiAuth := s.wifiAuth
+	qrMAC := s.qrMAC
+	qrSN := s.qrSN
+	s.prefMu.RUnlock()
+
+	qrPayload := BuildOfficialQRPayload(wifiSSID, wifiPassword, wifiAuth, qrMAC, qrSN)
+
 	return StateMessage{
-		Type:          "state",
-		Status:        StatusString(statusCode),
-		Running:       snap.Running,
-		Mode:          string(cfg.Mode),
-		Recording:     s.eng.Recording(),
-		RecordedBytes: snap.Stats.StreamBytes,
-		ServiceName:   serviceName,
-		ServiceType:   protocol.ServiceType,
-		MDNSActive:    mdnsActive,
-		Endpoint:      endpoint,
-		Endpoints:     endpoints,
-		ProbePort:     probePort,
-		ProbeShifted:  snap.Ports.ProbeShifted,
-		PhoneAddr:     snap.PhoneAddr.Effective,
-		PhoneSource:   phoneSource,
-		CaptureW:      capW,
-		CaptureH:      capH,
+		Type:            "state",
+		Status:          StatusString(statusCode),
+		Running:         snap.Running,
+		Mode:            string(cfg.Mode),
+		Recording:       s.eng.Recording(),
+		RecordedBytes:   snap.Stats.StreamBytes,
+		ServiceName:     serviceName,
+		ServiceType:     protocol.ServiceType,
+		MDNSActive:      mdnsActive,
+		Endpoint:        endpoint,
+		Endpoints:       endpoints,
+		ProbePort:       probePort,
+		ProbeShifted:    snap.Ports.ProbeShifted,
+		PhoneAddr:       snap.PhoneAddr.Effective,
+		PhoneSource:     phoneSource,
+		CaptureW:        capW,
+		CaptureH:        capH,
+		WifiSSID:        wifiSSID,
+		WifiSSIDSource:  wifiSSIDSource,
+		WifiPasswordSet: wifiPassword != "",
+		QRMAC:           qrMAC,
+		QRPayload:       qrPayload,
 		Config: ConfigSummary{
 			Mode:         string(cfg.Mode),
 			ProbePort:    cfg.ProbePort,

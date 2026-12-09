@@ -60,14 +60,35 @@ func runCommand(ctx context.Context, name string, args ...string) string {
 func darwinSSID(ctx context.Context) string {
 	for _, device := range darwinWiFiDevices(ctx) {
 		out := runCommand(ctx, "networksetup", "-getairportnetwork", device)
-		// 已关联时输出形如 "Current Wi-Fi Network: ZEEHO-TEST"；
-		// 未关联/无权限时是 "You are not associated with an AirPort network."
-		if _, value, found := strings.Cut(out, ":"); found {
-			ssid := strings.TrimSpace(value)
-			if ssid != "" && !strings.Contains(strings.ToLower(ssid), "not associated") {
-				return ssid
-			}
+		if ssid := parseDarwinSSID(out); ssid != "" {
+			return ssid
 		}
+	}
+	return ""
+}
+
+// parseDarwinSSID 解析 `networksetup -getairportnetwork` 输出。
+// 已关联时输出形如 "Current Wi-Fi Network: ZEEHO-TEST"；
+// macOS Sonoma+ 未授予定位权限时会输出 "Current Wi-Fi Network: <redacted>" 或
+// "AuthorizationCreate() failed: -60008"，必须全部拒绝，避免污染 QR 或日志。
+func parseDarwinSSID(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		var value string
+		switch {
+		case strings.HasPrefix(line, "Current Wi-Fi Network:"):
+			value = strings.TrimPrefix(line, "Current Wi-Fi Network:")
+		case strings.HasPrefix(line, "Current AirPort Network:"):
+			value = strings.TrimPrefix(line, "Current AirPort Network:")
+		default:
+			continue
+		}
+		ssid := strings.TrimSpace(value)
+		lower := strings.ToLower(ssid)
+		if ssid == "" || lower == "<redacted>" || strings.Contains(lower, "not associated") {
+			continue
+		}
+		return ssid
 	}
 	return ""
 }

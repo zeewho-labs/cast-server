@@ -1,5 +1,6 @@
 import {
   BRIDGE_STORAGE_KEY,
+  WIFI_SSID_STORAGE_KEY,
   formatBridgeDisplay,
   normalizeBridgeUrl,
   type BridgeMode,
@@ -84,16 +85,43 @@ export function persistBridgeUrl(wsUrl: string): void {
   }
 }
 
+export function loadSavedWifiSsid(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (window.localStorage.getItem(WIFI_SSID_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function persistWifiSsid(ssid: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const clean = ssid.trim();
+    if (!clean) {
+      window.localStorage.removeItem(WIFI_SSID_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(WIFI_SSID_STORAGE_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export class CastClient {
   private worker: Worker | null = null;
   private callbacks: CastClientCallbacks;
   private wsUrl: string;
   private disposed = false;
+  private qrReady = false;
+  private qrSsid = '';
+  private lastTelemetry: CastTelemetry;
 
   constructor(callbacks: CastClientCallbacks) {
     this.callbacks = callbacks;
     this.wsUrl = resolveInitialBridgeUrl();
-    this.publishTelemetryGlobal(createEmptyTelemetry());
+    this.lastTelemetry = createEmptyTelemetry();
+    this.publishTelemetryGlobal(this.lastTelemetry);
   }
 
   getBridgeUrl(): string {
@@ -191,9 +219,23 @@ export class CastClient {
   }
 
   private publishTelemetryGlobal(t: CastTelemetry): void {
+    const merged: CastTelemetry = {
+      ...t,
+      qrReady: this.qrReady,
+      qrSsid: this.qrSsid,
+    };
+    this.lastTelemetry = merged;
     if (typeof window !== 'undefined') {
-      window.__ZEEHO_TELEMETRY__ = Object.freeze({ ...t });
+      window.__ZEEHO_TELEMETRY__ = Object.freeze({ ...merged });
     }
+  }
+
+  setQrTelemetry(qrReady: boolean, qrSsid: string): void {
+    const cleanSsid = qrSsid.trim();
+    if (this.qrReady === qrReady && this.qrSsid === cleanSsid) return;
+    this.qrReady = qrReady;
+    this.qrSsid = cleanSsid;
+    this.publishTelemetryGlobal({ ...this.lastTelemetry, updatedAtMs: Date.now() });
   }
 
   setBridgeAddress(rawInput: string): string {
@@ -259,6 +301,8 @@ export class CastClient {
     probePort?: number;
     phoneHost?: string;
     maxStreamMb?: number;
+    wifiSsid?: string;
+    wifiPassword?: string;
   }): void {
     this.worker?.postMessage({
       type: 'sendCmd',
@@ -342,5 +386,7 @@ function createEmptyTelemetry(): CastTelemetry {
     firstFrameMs: 0,
     lastFrameAtMs: 0,
     updatedAtMs: Date.now(),
+    qrReady: false,
+    qrSsid: '',
   };
 }

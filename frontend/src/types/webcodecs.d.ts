@@ -185,6 +185,8 @@ interface ZeehoTelemetrySnapshot {
   firstFrameMs: number;
   lastFrameAtMs: number;
   updatedAtMs: number;
+  qrReady: boolean;
+  qrSsid: string;
 }
 
 interface Window {

@@ -49,6 +49,10 @@ func main() {
 	outDir := flag.String("out", "", "Recording output directory")
 	maxStreamMB := flag.Int("max-stream-mb", 512, "Maximum recorded stream size in MB (0 = unlimited)")
 	level := flag.String("level", "info", "Log level: debug|info|warn|error")
+
+	wifiSSIDFlag := flag.String("ssid", "", "Explicit Wi-Fi SSID for official ZEEHO QR link (env ZEEHO_CAST_WIFI_SSID)")
+	wifiPassFlag := flag.String("wifi-pass", "", "Optional Wi-Fi password for official ZEEHO QR link (env ZEEHO_CAST_WIFI_PASS)")
+	wifiAuthFlag := flag.String("wifi-auth", web.DefaultQRAuth, "Wi-Fi auth mode for official ZEEHO QR link")
 	flag.Parse()
 
 	given := map[string]bool{}
@@ -146,9 +150,21 @@ func main() {
 		}
 	}
 
+	wifiSSID := strings.TrimSpace(os.Getenv("ZEEHO_CAST_WIFI_SSID"))
+	if given["ssid"] {
+		wifiSSID = strings.TrimSpace(*wifiSSIDFlag)
+	}
+	wifiPass := os.Getenv("ZEEHO_CAST_WIFI_PASS")
+	if given["wifi-pass"] {
+		wifiPass = *wifiPassFlag
+	}
+
 	bridge := web.NewServer(eng, web.Options{
 		StaticDir:    *staticDir,
 		AllowOrigins: extraOrigins,
+		WifiSSID:     wifiSSID,
+		WifiPassword: wifiPass,
+		WifiAuth:     *wifiAuthFlag,
 	})
 	defer bridge.Close()
 

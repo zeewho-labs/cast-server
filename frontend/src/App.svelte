@@ -3,11 +3,17 @@
   import CastStage from './components/CastStage.svelte';
   import HudCapsule from './components/HudCapsule.svelte';
   import SettingsPopover from './components/SettingsPopover.svelte';
-  import { CastClient, isStaticHostingOrigin } from './lib/castClient';
-  import type {
-    CastMode,
-    CastStatus,
-    ServerStateMsg,
+  import {
+    CastClient,
+    isStaticHostingOrigin,
+    loadSavedWifiSsid,
+    persistWifiSsid,
+  } from './lib/castClient';
+  import {
+    buildOfficialQRPayload,
+    type CastMode,
+    type CastStatus,
+    type ServerStateMsg,
   } from './lib/protocol';
 
   let rootEl: HTMLDivElement | null = null;
@@ -36,6 +42,16 @@
   let clientIp = '';
   let bridgeAddress = '127.0.0.1:8080';
 
+  // Official ZEEHO SSID Link QR state (wifiPassword is memory-only, never persisted)
+  let wifiSsid = loadSavedWifiSsid();
+  let wifiPassword = '';
+  let qrMac = '02:00:00:00:00:01';
+  let serverWifiSsid = '';
+  let serverQrPayload = '';
+  let localPassEdited = false;
+  let pushedSavedSsid = false;
+  let ssidSyncTimer: number | null = null;
+
   // Throttled formatted telemetry strings (updated <=5Hz only when changed)
   let fpsText = '--';
   let rateVal = '--';
@@ -52,6 +68,19 @@
   let idleTimer: number | null = null;
 
   $: running = mode === 'demo' ? demoRunning : bridgeOnline && serverRunning;
+  $: trimmedSsid = wifiSsid.trim();
+  $: qrPayload =
+    trimmedSsid.length === 0
+      ? ''
+      : serverQrPayload &&
+          trimmedSsid === serverWifiSsid.trim() &&
+          !localPassEdited
+        ? serverQrPayload
+        : buildOfficialQRPayload(trimmedSsid, wifiPassword, 'wpa2-psk', qrMac);
+  $: qrReady = qrPayload.length > 0;
+  $: if (client) {
+    client.setQrTelemetry(qrReady, trimmedSsid);
+  }
 
   function showError(
     message: string,
@@ -81,15 +110,41 @@
     probePort = state.probePort || state.config?.probePort || 10930;
     probeShifted = Boolean(state.probeShifted);
 
+    if (state.qrMac) {
+      qrMac = state.qrMac;
+    }
+    serverWifiSsid = state.wifiSsid || '';
+    serverQrPayload = state.qrPayload || '';
+
+    const activeEl = document.activeElement;
     if (state.config) {
       if (state.config.maxStreamMb !== undefined) {
         maxStreamMb = state.config.maxStreamMb;
       }
-      const activeEl = document.activeElement;
       const editingClientIp =
         activeEl?.id === 'standby-client-ip' || activeEl?.id === 'pop-client-ip';
       if (!editingClientIp && typeof state.config.phoneHost === 'string') {
         clientIp = state.config.phoneHost;
+      }
+    }
+
+    const editingSsid =
+      activeEl?.id === 'standby-wifi-ssid' || activeEl?.id === 'pop-wifi-ssid';
+    if (
+      (state.wifiSsidSource === 'auto' || state.wifiSsidSource === 'manual') &&
+      state.wifiSsid
+    ) {
+      if (!editingSsid) {
+        wifiSsid = state.wifiSsid;
+        persistWifiSsid(state.wifiSsid);
+        if (!wifiPassword) {
+          localPassEdited = false;
+        }
+      }
+    } else if (state.wifiSsidSource === 'empty') {
+      if (!pushedSavedSsid && wifiSsid.trim().length > 0 && bridgeOnline) {
+        pushedSavedSsid = true;
+        client?.patchConfig({ wifiSsid: wifiSsid.trim() });
       }
     }
 
@@ -116,11 +171,56 @@
     }
   }
 
+  function handleWifiSsidInput(val: string): void {
+    wifiSsid = val;
+    persistWifiSsid(val);
+    if (ssidSyncTimer !== null) {
+      window.clearTimeout(ssidSyncTimer);
+      ssidSyncTimer = null;
+    }
+    if (bridgeOnline) {
+      const next = val.trim();
+      ssidSyncTimer = window.setTimeout(() => {
+        ssidSyncTimer = null;
+        if (bridgeOnline && next !== serverWifiSsid.trim()) {
+          client?.patchConfig({ wifiSsid: next });
+        }
+      }, 400);
+    }
+  }
+
+  function handleCommitWifiSsid(val: string): void {
+    const clean = val.trim();
+    wifiSsid = clean;
+    persistWifiSsid(clean);
+    if (ssidSyncTimer !== null) {
+      window.clearTimeout(ssidSyncTimer);
+      ssidSyncTimer = null;
+    }
+    if (bridgeOnline && clean !== serverWifiSsid.trim()) {
+      client?.patchConfig({ wifiSsid: clean });
+    }
+  }
+
+  function handleWifiPassInput(val: string): void {
+    wifiPassword = val;
+    localPassEdited = true;
+  }
+
+  function handleCommitWifiPass(val: string): void {
+    wifiPassword = val;
+    localPassEdited = true;
+    if (bridgeOnline) {
+      client?.patchConfig({ wifiPassword: val });
+    }
+  }
+
   function initClient(): CastClient {
     const c = new CastClient({
       onBridgeStatus({ online, silent }) {
         bridgeOnline = online;
         if (online) {
+          pushedSavedSsid = false;
           if (errorRetryable || errorMessage === 'Bridge offline') {
             clearError();
           }
@@ -214,6 +314,7 @@
       },
     });
     bridgeAddress = c.getBridgeDisplay();
+    c.setQrTelemetry(qrReady, trimmedSsid);
     return c;
   }
 
@@ -402,6 +503,7 @@
     window.removeEventListener('pointerdown', onWindowPointerDown);
     window.removeEventListener('keydown', onWindowKeyDown);
     if (idleTimer !== null) window.clearTimeout(idleTimer);
+    if (ssidSyncTimer !== null) window.clearTimeout(ssidSyncTimer);
     client?.dispose();
     client = null;
   });
@@ -457,13 +559,17 @@
     {probePort}
     {probeShifted}
     {clientIp}
+    {wifiSsid}
+    {qrPayload}
     onCanvasReady={handleCanvasReady}
     on:touch={(e) =>
       client?.sendTouch(e.detail.action, e.detail.nx, e.detail.ny, e.detail.slot)}
     on:clientIpChange={(e) => (clientIp = e.detail.value)}
+    on:wifiSsidChange={(e) => handleWifiSsidInput(e.detail.value)}
+    on:commitWifiSsid={(e) => handleCommitWifiSsid(e.detail.value)}
     on:connect={(e) => handleConnectPhone(e.detail.phoneHost)}
     on:start={handleStartExplicit}
-    on:invalidIp={() => showError('Invalid IP', false)}
+    on:invalidIp={() => showError('Invalid IP', false, 'client')}
     on:dropFile={handleDropFile}
   />
 
@@ -500,11 +606,17 @@
       {mode}
       {bridgeOnline}
       {clientIp}
+      {wifiSsid}
+      {wifiPassword}
       {probePort}
       {maxStreamMb}
       {bridgeAddress}
       on:clientIpChange={(e) => (clientIp = e.detail.value)}
       on:commitClientIp={(e) => handleConnectPhone(e.detail.phoneHost)}
+      on:wifiSsidChange={(e) => handleWifiSsidInput(e.detail.value)}
+      on:commitWifiSsid={(e) => handleCommitWifiSsid(e.detail.value)}
+      on:wifiPassChange={(e) => handleWifiPassInput(e.detail.value)}
+      on:commitWifiPass={(e) => handleCommitWifiPass(e.detail.value)}
       on:commitPort={(e) => {
         probePort = e.detail.probePort;
         client?.patchConfig({ probePort: e.detail.probePort });
@@ -518,7 +630,7 @@
           bridgeAddress = client.setBridgeAddress(e.detail.address);
         }
       }}
-      on:invalidIp={() => showError('Invalid IP', false)}
+      on:invalidIp={() => showError('Invalid IP', false, 'client')}
       on:close={() => (settingsOpen = false)}
     />
   </HudCapsule>

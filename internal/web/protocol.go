@@ -257,25 +257,30 @@ type ConfigSummary struct {
 
 // StateMessage is the Server -> Browser JSON state snapshot (TextMessage).
 type StateMessage struct {
-	Type          string         `json:"type"`
-	Status        string         `json:"status"`
-	Running       bool           `json:"running"`
-	Mode          string         `json:"mode"`
-	Recording     bool           `json:"recording"`
-	RecordedBytes uint64         `json:"recordedBytes"`
-	ServiceName   string         `json:"serviceName"`
-	ServiceType   string         `json:"serviceType"`
-	MDNSActive    bool           `json:"mdnsActive"`
-	Endpoint      string         `json:"endpoint"`
-	Endpoints     []EndpointInfo `json:"endpoints"`
-	ProbePort     int            `json:"probePort"`
-	ProbeShifted  bool           `json:"probeShifted"`
-	PhoneAddr     string         `json:"phoneAddr"`
-	PhoneSource   string         `json:"phoneSource"`
-	CaptureW      int            `json:"captureW"`
-	CaptureH      int            `json:"captureH"`
-	Config        ConfigSummary  `json:"config"`
-	Error         string         `json:"error"`
+	Type            string         `json:"type"`
+	Status          string         `json:"status"`
+	Running         bool           `json:"running"`
+	Mode            string         `json:"mode"`
+	Recording       bool           `json:"recording"`
+	RecordedBytes   uint64         `json:"recordedBytes"`
+	ServiceName     string         `json:"serviceName"`
+	ServiceType     string         `json:"serviceType"`
+	MDNSActive      bool           `json:"mdnsActive"`
+	Endpoint        string         `json:"endpoint"`
+	Endpoints       []EndpointInfo `json:"endpoints"`
+	ProbePort       int            `json:"probePort"`
+	ProbeShifted    bool           `json:"probeShifted"`
+	PhoneAddr       string         `json:"phoneAddr"`
+	PhoneSource     string         `json:"phoneSource"`
+	CaptureW        int            `json:"captureW"`
+	CaptureH        int            `json:"captureH"`
+	WifiSSID        string         `json:"wifiSsid"`
+	WifiSSIDSource  string         `json:"wifiSsidSource"`
+	WifiPasswordSet bool           `json:"wifiPasswordSet"`
+	QRMAC           string         `json:"qrMac"`
+	QRPayload       string         `json:"qrPayload"`
+	Config          ConfigSummary  `json:"config"`
+	Error           string         `json:"error"`
 }
 
 // ErrorMessage is the Server -> Browser single-line JSON error message (TextMessage).
@@ -295,9 +300,12 @@ type ControlCommand struct {
 	MaxStreamMB  *int    `json:"maxStreamMb,omitempty"`
 	RecordStream *bool   `json:"recordStream,omitempty"`
 	KeyValue     *int    `json:"keyValue,omitempty"`
+	WifiSSID     *string `json:"wifiSsid,omitempty"`
+	WifiPassword *string `json:"wifiPassword,omitempty"`
 }
 
 // MetricsResponse is the JSON body returned by GET /api/metrics.
+// Security hygiene: never exposes raw wifiPassword or qrPayload.
 type MetricsResponse struct {
 	Status         string         `json:"status"`
 	Phase          string         `json:"phase"`
@@ -314,6 +322,9 @@ type MetricsResponse struct {
 	PhoneSource    string         `json:"phoneSource"`
 	CaptureW       int            `json:"captureW"`
 	CaptureH       int            `json:"captureH"`
+	WifiSSID       string         `json:"wifiSsid"`
+	WifiSSIDSource string         `json:"wifiSsidSource"`
+	QRReady        bool           `json:"qrReady"`
 	Frames         uint64         `json:"frames"`
 	Bytes          uint64         `json:"bytes"`
 	IDRCount       uint64         `json:"idrCount"`
