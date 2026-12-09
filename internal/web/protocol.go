@@ -246,11 +246,21 @@ type EndpointInfo struct {
 	Tunnel bool   `json:"tunnel"`
 }
 
+// NetIfaceInfo describes an active local IPv4 network interface selectable in the UI.
+type NetIfaceInfo struct {
+	Name   string `json:"name"`
+	IP     string `json:"ip"`
+	CIDR   string `json:"cidr"`
+	MAC    string `json:"mac"`
+	Tunnel bool   `json:"tunnel"`
+}
+
 // ConfigSummary is the compact config block embedded inside JSON state messages.
 type ConfigSummary struct {
 	Mode         string `json:"mode"`
 	ProbePort    int    `json:"probePort"`
 	PhoneHost    string `json:"phoneHost"`
+	DialBind     string `json:"dialBind"`
 	MaxStreamMB  int    `json:"maxStreamMb"`
 	RecordStream bool   `json:"recordStream"`
 }
@@ -268,6 +278,8 @@ type StateMessage struct {
 	MDNSActive      bool           `json:"mdnsActive"`
 	Endpoint        string         `json:"endpoint"`
 	Endpoints       []EndpointInfo `json:"endpoints"`
+	DialBind        string         `json:"dialBind"`
+	Interfaces      []NetIfaceInfo `json:"interfaces"`
 	ProbePort       int            `json:"probePort"`
 	ProbeShifted    bool           `json:"probeShifted"`
 	PhoneAddr       string         `json:"phoneAddr"`
@@ -295,6 +307,7 @@ type ControlCommand struct {
 	Cmd          string  `json:"cmd"`
 	Mode         string  `json:"mode,omitempty"`
 	PhoneHost    *string `json:"phoneHost,omitempty"`
+	DialBind     *string `json:"dialBind,omitempty"`
 	Enabled      *bool   `json:"enabled,omitempty"`
 	ProbePort    *int    `json:"probePort,omitempty"`
 	MaxStreamMB  *int    `json:"maxStreamMb,omitempty"`
@@ -316,6 +329,8 @@ type MetricsResponse struct {
 	ServiceType    string         `json:"serviceType"`
 	Endpoint       string         `json:"endpoint"`
 	Endpoints      []EndpointInfo `json:"endpoints"`
+	DialBind       string         `json:"dialBind"`
+	Interfaces     []NetIfaceInfo `json:"interfaces"`
 	ProbePort      int            `json:"probePort"`
 	ProbeShifted   bool           `json:"probeShifted"`
 	PhoneAddr      string         `json:"phoneAddr"`

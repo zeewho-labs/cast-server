@@ -55,5 +55,12 @@ if [ "$NO_RUN" -eq 1 ]; then
   exit 0
 fi
 
+if [ "$OS" = "darwin" ]; then
+  echo "Starting ${BIN_PATH} in menu bar..."
+  nohup "$BIN_PATH" -http :8080 >/dev/null 2>&1 &
+  echo "Running in menu bar (http://127.0.0.1:8080)"
+  exit 0
+fi
+
 echo "Starting ${BIN_PATH} -http :8080 (Ctrl+C to stop)..."
 exec "$BIN_PATH" -http :8080

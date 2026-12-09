@@ -6,6 +6,7 @@ import {
   type BridgeMode,
   type CastMode,
   type CastTelemetry,
+  type LogEntry,
   type ServerMetrics,
   type ServerStateMsg,
 } from './protocol';
@@ -18,6 +19,7 @@ export interface CastClientCallbacks {
     wsReconnectCount: number;
   }) => void;
   onState?: (state: ServerStateMsg) => void;
+  onLogs?: (info: { entries: LogEntry[]; append: boolean }) => void;
   onTelemetry?: (info: {
     telemetry: CastTelemetry;
     hasFrame: boolean;
@@ -176,6 +178,12 @@ export class CastClient {
         case 'state':
           this.callbacks.onState?.(msg.state as ServerStateMsg);
           break;
+        case 'logs':
+          this.callbacks.onLogs?.({
+            entries: Array.isArray(msg.entries) ? (msg.entries as LogEntry[]) : [],
+            append: Boolean(msg.append),
+          });
+          break;
         case 'telemetry': {
           const telemetry = msg.telemetry as CastTelemetry;
           this.publishTelemetryGlobal(telemetry);
@@ -300,6 +308,7 @@ export class CastClient {
   patchConfig(patch: {
     probePort?: number;
     phoneHost?: string;
+    dialBind?: string;
     maxStreamMb?: number;
     wifiSsid?: string;
     wifiPassword?: string;
@@ -307,6 +316,13 @@ export class CastClient {
     this.worker?.postMessage({
       type: 'sendCmd',
       payload: { cmd: 'config', ...patch },
+    });
+  }
+
+  clearLogs(): void {
+    this.worker?.postMessage({
+      type: 'sendCmd',
+      payload: { cmd: 'clearLogs' },
     });
   }
 

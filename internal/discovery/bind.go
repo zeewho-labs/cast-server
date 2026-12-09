@@ -11,17 +11,59 @@ import (
 // virtualIfacePrefixes 是 TUN/VPN 一类虚拟网卡的名字前缀。
 //
 // Clash / Surge 的 TUN 模式在 macOS 上插的是 utun*，与系统 VPN、Tailscale 共用同一个
-// 命名空间；Linux / Windows 上则是 tun*/tap*/wg*/ppp*。这些卡有两个共同点：网段是隧道
-// 自己编的（常见 198.18/16、100.64/10），而且经常被系统列成默认路由。于是「按网卡推断
-// 车机网段」会推出隧道里的 .1，「按默认路由找网关」会找到隧道网关 —— 两条自动发现路径
-// 一起被带偏，最坏还会连上本进程自己的探针口。
+// 命名空间；Linux / Windows 上则是 tun*/tap*/wg*/ppp* 或 Clash/Meta/Mihomo/Wintun。
+// 这些卡有两个共同点：网段是隧道自己编的（常见 198.18/15、100.64/10），而且经常被系统
+// 列成默认路由。于是「按网卡推断车机网段」会推出隧道里的 .1，「按默认路由找网关」会找到
+// 隧道网关 —— 两条自动发现路径一起被带偏，最坏还会连上本进程自己的探针口。
 var virtualIfacePrefixes = []string{"utun", "tun", "tap", "ppp", "ipsec", "wg", "zt", "tailscale"}
 
-// IsVirtualIface 判断网卡名是不是 TUN/VPN 一类的虚拟卡。
+// virtualIfaceSubstrings 匹配 Windows/Linux 上常见 VPN / TUN / 虚拟交换机网卡关键字。
+var virtualIfaceSubstrings = []string{
+	"clash", "mihomo", "wintun", "sing-tun", "sing-box", "singbox",
+	"vethernet", "hyper-v", "vmware", "virtualbox",
+	"wireguard", "openvpn", "zerotier", "nordlynx", "radmin", "hamachi",
+}
+
+// tunnelAddrPrefixes 是 TUN/代理/VPN 常用的保留网段（Clash fake-ip 198.18.0.0/15、CGNAT 100.64.0.0/10）。
+var tunnelAddrPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+}
+
+// IsTunnelAddr 判断地址是否落在 Clash/VPN 常见隧道保留网段（198.18.0.0/15 或 100.64.0.0/10）。
+func IsTunnelAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = normalizeLocal(addr)
+	if !addr.Is4() {
+		return false
+	}
+	for _, p := range tunnelAddrPrefixes {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsVirtualIface 判断网卡名是不是 TUN/VPN/虚拟交换机一类的虚拟卡。
 func IsVirtualIface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
+	if lower == "" {
+		return false
+	}
 	for _, prefix := range virtualIfacePrefixes {
 		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if lower == "meta" || strings.HasPrefix(lower, "meta ") ||
+		strings.HasPrefix(lower, "meta-") || strings.HasPrefix(lower, "meta_") {
+		return true
+	}
+	for _, sub := range virtualIfaceSubstrings {
+		if strings.Contains(lower, sub) {
 			return true
 		}
 	}
@@ -120,8 +162,10 @@ type BindTarget struct {
 // Pinned 表示解析出了一个具体地址，可以直接拿去 bind。
 func (t BindTarget) Pinned() bool { return t.Addr.IsValid() }
 
-// Virtual 表示钉住的那张卡是 TUN/VPN 虚拟卡 —— 绑上去等于把包送进隧道。
-func (t BindTarget) Virtual() bool { return t.Pinned() && IsVirtualIface(t.Iface) }
+// Virtual 表示钉住的那张卡是 TUN/VPN 虚拟卡（按网卡名或隧道保留网段判定）—— 绑上去等于把包送进隧道。
+func (t BindTarget) Virtual() bool {
+	return t.Pinned() && (IsVirtualIface(t.Iface) || IsTunnelAddr(t.Addr))
+}
 
 // Host 返回可以直接交给 net.Listen 的主机部分。
 func (t BindTarget) Host() string {
@@ -228,4 +272,104 @@ func ifaceNames(locals []LocalAddr) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+type localSubnet struct {
+	addr     netip.Addr
+	prefix   netip.Prefix
+	iface    string
+	loopback bool
+}
+
+func enumerateLocalSubnets() []localSubnet {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []localSubnet
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		loopback := iface.Flags&net.FlagLoopback != 0
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			parsed, ok := netip.AddrFromSlice(ipNet.IP)
+			if !ok {
+				continue
+			}
+			parsed = normalizeLocal(parsed)
+			if !parsed.Is4() || parsed.IsLinkLocalUnicast() {
+				continue
+			}
+			ones, bits := ipNet.Mask.Size()
+			if ones <= 0 || ones > bits {
+				continue
+			}
+			prefix := netip.PrefixFrom(parsed, ones).Masked()
+			if !prefix.IsValid() {
+				continue
+			}
+			out = append(out, localSubnet{
+				addr:     parsed,
+				prefix:   prefix,
+				iface:    iface.Name,
+				loopback: loopback,
+			})
+		}
+	}
+	return out
+}
+
+// SameSubnetSource 查找本机处于 targetIP 同一二层网段的非虚拟物理网卡 IPv4（最长前缀匹配）。
+//
+// 当用户未显式钉死 DialBindHost、且本机跑着 Clash/Mihomo TUN（默认路由被 198.18.0.1 抢占）
+// 时，用它自动把 Dialer.LocalAddr 绑到目标手机所在的物理局域网卡，绕开隧道劫持。
+func SameSubnetSource(targetIP string) (BindTarget, bool) {
+	return sameSubnetSource(targetIP, enumerateLocalSubnets())
+}
+
+func sameSubnetSource(targetIP string, subnets []localSubnet) (BindTarget, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(targetIP))
+	if err != nil {
+		return BindTarget{}, false
+	}
+	addr = normalizeLocal(addr)
+	if !addr.Is4() || addr.IsLoopback() || addr.IsUnspecified() || addr.IsLinkLocalUnicast() || IsTunnelAddr(addr) {
+		return BindTarget{}, false
+	}
+	var (
+		found    bool
+		best     localSubnet
+		bestBits int
+	)
+	for _, s := range subnets {
+		if s.loopback || !s.addr.Is4() || IsVirtualIface(s.iface) || IsTunnelAddr(s.addr) {
+			continue
+		}
+		if !s.prefix.Contains(addr) {
+			continue
+		}
+		bits := s.prefix.Bits()
+		if !found || bits > bestBits || (bits == bestBits && s.iface < best.iface) {
+			found = true
+			best = s
+			bestBits = bits
+		}
+	}
+	if !found {
+		return BindTarget{}, false
+	}
+	return BindTarget{
+		Spec:  "auto:" + best.iface,
+		Addr:  best.addr,
+		Iface: best.iface,
+	}, true
 }

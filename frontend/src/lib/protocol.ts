@@ -37,10 +37,36 @@ export interface EndpointInfo {
   tunnel: boolean;
 }
 
+export interface NetIfaceInfo {
+  name: string;
+  ip: string;
+  cidr: string;
+  mac: string;
+  tunnel: boolean;
+}
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+export interface LogEntry {
+  seq: number;
+  ts: number;
+  level: LogLevel;
+  role: string;
+  tag: string;
+  msg: string;
+}
+
+export interface ServerLogsMsg {
+  type: 'logs';
+  entries: LogEntry[];
+  append?: boolean;
+}
+
 export interface BridgeConfig {
   mode: BridgeMode;
   probePort: number;
   phoneHost: string;
+  dialBind?: string;
   maxStreamMb: number;
   recordStream: boolean;
 }
@@ -61,6 +87,8 @@ export interface ServerStateMsg {
   probeShifted: boolean;
   phoneAddr: string;
   phoneSource: string;
+  dialBind?: string;
+  interfaces?: NetIfaceInfo[];
   captureW: number;
   captureH: number;
   config: BridgeConfig;

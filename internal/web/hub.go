@@ -430,6 +430,30 @@ func (h *Hub) BroadcastText(payload []byte) {
 	}
 }
 
+// BroadcastDroppableText sends a low-priority JSON TextMessage (e.g. batched
+// bridge logs) that drops silently when a client's control queue is full,
+// ensuring logs never delay state updates, pongs, or video frames.
+func (h *Hub) BroadcastDroppableText(payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	h.mu.Lock()
+	clients := make([]*Client, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c)
+	}
+	h.mu.Unlock()
+
+	msg := wsMessage{
+		msgType:   websocket.TextMessage,
+		payload:   payload,
+		droppable: true,
+	}
+	for _, c := range clients {
+		c.sendCtrl(msg)
+	}
+}
+
 // BroadcastMetrics sends an immutable 48B MsgMetrics (0x02) binary frame to all
 // connected clients, dropping silently for any client whose queue is full.
 func (h *Hub) BroadcastMetrics(payload []byte) {

@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import CastStage from './components/CastStage.svelte';
   import HudCapsule from './components/HudCapsule.svelte';
+  import LogDrawer from './components/LogDrawer.svelte';
   import SettingsPopover from './components/SettingsPopover.svelte';
   import {
     detectDefaultPlatform,
@@ -19,6 +20,8 @@
     buildOfficialQRPayload,
     type CastMode,
     type CastStatus,
+    type LogEntry,
+    type NetIfaceInfo,
     type ServerStateMsg,
   } from './lib/protocol';
 
@@ -48,7 +51,14 @@
   let probeShifted = false;
   let maxStreamMb = 512;
   let clientIp = '';
+  let dialBind = '';
+  let interfaces: NetIfaceInfo[] = [];
   let bridgeAddress = '127.0.0.1:8080';
+
+  // Bridge Log Drawer state (closed by default, capped at 300 entries)
+  let logOpen = false;
+  let logEntries: LogEntry[] = [];
+  let logUnreadLevel: 'none' | 'warn' | 'error' = 'none';
 
   // Official ZEEHO SSID Link QR state (wifiPassword is memory-only, never persisted)
   let wifiSsid = loadSavedWifiSsid();
@@ -121,6 +131,14 @@
 
     if (state.qrMac) {
       qrMac = state.qrMac;
+    }
+    if (typeof state.dialBind === 'string') {
+      dialBind = state.dialBind;
+    } else if (typeof state.config?.dialBind === 'string') {
+      dialBind = state.config.dialBind;
+    }
+    if (Array.isArray(state.interfaces)) {
+      interfaces = state.interfaces;
     }
     serverWifiSsid = state.wifiSsid || '';
     serverQrPayload = state.qrPayload || '';
@@ -252,6 +270,29 @@
       },
       onState(state) {
         applyServerState(state);
+      },
+      onLogs({ entries, append }) {
+        if (!append) {
+          logEntries = entries.slice(-300);
+          if (entries.length === 0) {
+            logUnreadLevel = 'none';
+          }
+          return;
+        }
+        if (entries.length === 0) return;
+        const combined = logEntries.concat(entries);
+        logEntries = combined.length > 300 ? combined.slice(-300) : combined;
+        if (!logOpen) {
+          for (const e of entries) {
+            if (e.level === 'error') {
+              logUnreadLevel = 'error';
+              break;
+            }
+            if (e.level === 'warn' && logUnreadLevel !== 'error') {
+              logUnreadLevel = 'warn';
+            }
+          }
+        }
       },
       onTelemetry({ telemetry, hasFrame: nextHasFrame, auraRgb: nextAura, serverMetrics }) {
         if (hasFrame !== nextHasFrame) hasFrame = nextHasFrame;
@@ -472,16 +513,42 @@
     }
   }
 
+  function toggleSettings(): void {
+    settingsOpen = !settingsOpen;
+    if (settingsOpen) {
+      logOpen = false;
+    }
+  }
+
+  function toggleLog(): void {
+    logOpen = !logOpen;
+    if (logOpen) {
+      settingsOpen = false;
+      logUnreadLevel = 'none';
+    }
+  }
+
+  function handleClearLogs(): void {
+    logEntries = [];
+    logUnreadLevel = 'none';
+    if (bridgeOnline) {
+      client?.clearLogs();
+    }
+  }
+
   function onWindowKeyDown(ev: KeyboardEvent): void {
     const target = ev.target as HTMLElement | null;
     const isInput =
       target?.tagName === 'INPUT' ||
       target?.tagName === 'TEXTAREA' ||
+      target?.tagName === 'SELECT' ||
       target?.isContentEditable;
 
     if (ev.key === 'Escape') {
       if (settingsOpen) {
         settingsOpen = false;
+      } else if (logOpen) {
+        logOpen = false;
       }
       return;
     }
@@ -496,6 +563,11 @@
     } else if (ev.key === 'f' || ev.key === 'F') {
       ev.preventDefault();
       void handleToggleFullscreen();
+    } else if (ev.key === 'l' || ev.key === 'L') {
+      if (!(mode === 'demo' && !bridgeOnline && logEntries.length === 0)) {
+        ev.preventDefault();
+        toggleLog();
+      }
     }
   }
 
@@ -586,6 +658,8 @@
     {probePort}
     {probeShifted}
     {clientIp}
+    {dialBind}
+    {interfaces}
     {wifiSsid}
     {qrPayload}
     onCanvasReady={handleCanvasReady}
@@ -608,6 +682,13 @@
     on:dropFile={handleDropFile}
   />
 
+  <LogDrawer
+    open={logOpen}
+    entries={logEntries}
+    on:clear={handleClearLogs}
+    on:close={() => (logOpen = false)}
+  />
+
   <HudCapsule
     {status}
     {mode}
@@ -628,11 +709,15 @@
     {fullscreen}
     {hudHidden}
     {settingsOpen}
+    {logOpen}
+    {logUnreadLevel}
+    logCount={logEntries.length}
     on:selectMode={handleSelectMode}
     on:toggleRun={handleToggleRun}
     on:toggleRec={handleToggleRec}
     on:toggleFullscreen={() => void handleToggleFullscreen()}
-    on:toggleSettings={() => (settingsOpen = !settingsOpen)}
+    on:toggleLog={toggleLog}
+    on:toggleSettings={toggleSettings}
   >
     <SettingsPopover
       slot="popover"
@@ -641,6 +726,8 @@
       {mode}
       {bridgeOnline}
       {clientIp}
+      {dialBind}
+      {interfaces}
       {wifiSsid}
       {wifiPassword}
       {probePort}
@@ -650,6 +737,12 @@
       downloadFilename={bridgeTarget.filename}
       on:clientIpChange={(e) => (clientIp = e.detail.value)}
       on:commitClientIp={(e) => handleConnectPhone(e.detail.phoneHost)}
+      on:commitDialBind={(e) => {
+        dialBind = e.detail.dialBind;
+        if (bridgeOnline) {
+          client?.patchConfig({ dialBind: e.detail.dialBind });
+        }
+      }}
       on:wifiSsidChange={(e) => handleWifiSsidInput(e.detail.value)}
       on:commitWifiSsid={(e) => handleCommitWifiSsid(e.detail.value)}
       on:wifiPassChange={(e) => handleWifiPassInput(e.detail.value)}

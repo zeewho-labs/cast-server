@@ -81,16 +81,26 @@ func (s *Simulator) dialBindTarget() discovery.BindTarget {
 
 // dialLocalAddr 返回本次 dial 要绑的本地源地址；nil 表示交给系统挑。
 //
+// 优先级：
+//  1. 显式配置的 dialBindHost（用户选定网卡/IP）；
+//  2. 自动同网段物理网卡匹配（discovery.SameSubnetSource）：绕开 Clash/Mihomo TUN 抢默认路由；
+//  3. 其余（如 127.0.0.1 或跨网段路由）返回 nil 交给操作系统。
+//
 // 地址族必须与目标一致：给 IPv6 目标绑一个 IPv4 源地址，内核直接回错误，比不绑更糟。
 func (s *Simulator) dialLocalAddr(host string) net.Addr {
 	bind := s.dialBindTarget()
-	if !bind.Pinned() {
-		return nil
+	if bind.Pinned() {
+		if target, err := netip.ParseAddr(host); err == nil && target.Is4() != bind.Addr.Is4() {
+			s.reporter.Logf(obs.Warn, obs.TagSys,
+				"回连源地址 %s 与目标 %s 不是同一个地址族，本次不绑源地址", bind.Addr, host)
+			return nil
+		}
+		return &net.TCPAddr{IP: bind.Addr.AsSlice()}
 	}
-	if target, err := netip.ParseAddr(host); err == nil && target.Is4() != bind.Addr.Is4() {
-		s.reporter.Logf(obs.Warn, obs.TagSys,
-			"回连源地址 %s 与目标 %s 不是同一个地址族，本次不绑源地址", bind.Addr, host)
-		return nil
+	if auto, ok := discovery.SameSubnetSource(host); ok {
+		s.reporter.Logf(obs.Info, obs.TagSys,
+			"自动匹配同网段物理网卡 %s（%s）回连 %s（绕过虚拟/TUN 隧道）", auto.Iface, auto.Addr, host)
+		return &net.TCPAddr{IP: auto.Addr.AsSlice()}
 	}
-	return &net.TCPAddr{IP: bind.Addr.AsSlice()}
+	return nil
 }

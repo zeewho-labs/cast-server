@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -29,8 +30,9 @@ import (
 )
 
 const (
-	defaultMetricsPeriod = 200 * time.Millisecond // 5 Hz
-	wsMaxReadBytes       = 64 << 10               // 64 KiB for control/touch/ping frames
+	defaultMetricsPeriod  = 200 * time.Millisecond // 5 Hz
+	defaultLogFlushPeriod = 100 * time.Millisecond // 10 Hz
+	wsMaxReadBytes        = 64 << 10               // 64 KiB for control/touch/ping frames
 )
 
 // Options configures the HTTP + WebSocket bridge server.
@@ -42,8 +44,12 @@ type Options struct {
 	AllowOrigins []string
 	// MetricsPeriod sets the compact binary 0x02 metrics broadcast interval (default 200ms / 5Hz).
 	MetricsPeriod time.Duration
+	// LogFlushPeriod sets the bridge log batch flush interval (default 100ms / 10Hz).
+	LogFlushPeriod time.Duration
 	// ListEndpoints allows tests to inject deterministic network interface lists.
 	ListEndpoints func(port int) []EndpointInfo
+	// ListInterfaces allows tests to inject deterministic selectable NIC lists.
+	ListInterfaces func() []NetIfaceInfo
 	// WifiSSID overrides host OS Wi-Fi SSID auto-detection for the official QR link.
 	WifiSSID string
 	// WifiPassword supplies an optional Wi-Fi password for the official QR link.
@@ -60,13 +66,15 @@ type Options struct {
 
 // Server bridges an internal/engine.Engine to browser clients over HTTP + WebSocket.
 type Server struct {
-	eng           *engine.Engine
-	hub           *Hub
-	opts          Options
-	allowOrigins  []string
-	listEndpoints func(port int) []EndpointInfo
-	upgrader      websocket.Upgrader
-	mux           *http.ServeMux
+	eng            *engine.Engine
+	hub            *Hub
+	logs           *LogBuffer
+	opts           Options
+	allowOrigins   []string
+	listEndpoints  func(port int) []EndpointInfo
+	listInterfaces func() []NetIfaceInfo
+	upgrader       websocket.Upgrader
+	mux            *http.ServeMux
 
 	isLoopback atomic.Bool
 
@@ -99,9 +107,16 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 	if opts.MetricsPeriod <= 0 {
 		opts.MetricsPeriod = defaultMetricsPeriod
 	}
+	if opts.LogFlushPeriod <= 0 {
+		opts.LogFlushPeriod = defaultLogFlushPeriod
+	}
 	listFn := opts.ListEndpoints
 	if listFn == nil {
 		listFn = discoverLocalEndpoints
+	}
+	listIfacesFn := opts.ListInterfaces
+	if listIfacesFn == nil {
+		listIfacesFn = discoverNetInterfaces
 	}
 	detectSSIDFn := opts.DetectSSID
 	if detectSSIDFn == nil {
@@ -152,9 +167,11 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 	s := &Server{
 		eng:              eng,
 		hub:              NewHub(),
+		logs:             NewLogBuffer(logRingCap),
 		opts:             opts,
 		allowOrigins:     normalizedOrigins,
 		listEndpoints:    listFn,
+		listInterfaces:   listIfacesFn,
 		userPhoneHost:    userPhoneHost,
 		defaultMDNS:      defaultMDNS,
 		huPullIntervalMs: huPullMs,
@@ -196,12 +213,52 @@ func NewServer(eng *engine.Engine, opts Options) *Server {
 	s.wg.Add(1)
 	go s.metricsLoop()
 
+	s.wg.Add(1)
+	go s.logFlushLoop()
+
 	if wifiSSID == "" {
 		s.wg.Add(1)
 		go s.detectInitialSSID(detectSSIDFn)
 	}
 
 	return s
+}
+
+// PushLog records an obs.Record into the bounded 200-entry browser log buffer
+// without contending with the video hub. Per-frame DATA debug logs are dropped
+// unless the engine's LogLevel is explicitly "debug".
+func (s *Server) PushLog(rec obs.Record) {
+	if rec.Level == obs.Debug && rec.Tag == obs.TagData && s.eng.Config().LogLevel != string(obs.Debug) {
+		return
+	}
+	s.logs.Push(rec)
+}
+
+func (s *Server) logFlushLoop() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(s.opts.LogFlushPeriod)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+			entries := s.logs.DrainPending()
+			if len(entries) == 0 || s.hub.ClientCount() == 0 {
+				continue
+			}
+			raw, err := json.Marshal(LogsMessage{
+				Type:    "logs",
+				Entries: entries,
+				Append:  true,
+			})
+			if err != nil {
+				continue
+			}
+			s.hub.BroadcastDroppableText(raw)
+		}
+	}
 }
 
 func (s *Server) detectInitialSSID(detect func(ctx context.Context) (string, session.SSIDState)) {
@@ -434,6 +491,8 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		ServiceType:    st.ServiceType,
 		Endpoint:       st.Endpoint,
 		Endpoints:      st.Endpoints,
+		DialBind:       st.DialBind,
+		Interfaces:     st.Interfaces,
 		ProbePort:      st.ProbePort,
 		ProbeShifted:   st.ProbeShifted,
 		PhoneAddr:      st.PhoneAddr,
@@ -520,9 +579,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	client := NewClient(conn)
 	s.hub.Register(client)
 
-	// Send immediate JSON state snapshot before starting pumps.
+	// Send immediate JSON state snapshot + retained bridge log backlog before starting pumps.
 	if raw, err := json.Marshal(s.buildStateMessage(s.eng.Snapshot())); err == nil {
 		client.SendText(raw)
+	}
+	if backlog := s.logs.Snapshot(); len(backlog) > 0 {
+		if raw, err := json.Marshal(LogsMessage{
+			Type:    "logs",
+			Entries: backlog,
+			Append:  false,
+		}); err == nil {
+			client.SendText(raw)
+		}
 	}
 
 	go client.writePump()
@@ -645,6 +713,16 @@ func (s *Server) handleControlText(c *Client, data []byte) {
 		}
 		if err := s.eng.SendKey(*cmd.KeyValue); err != nil {
 			s.sendClientError(c, "key_failed", oneLine(err.Error()))
+		}
+
+	case "clearLogs":
+		s.logs.Clear()
+		if raw, err := json.Marshal(LogsMessage{
+			Type:    "logs",
+			Entries: make([]LogEntry, 0),
+			Append:  false,
+		}); err == nil {
+			s.hub.BroadcastText(raw)
 		}
 
 	default:
@@ -775,6 +853,26 @@ func (s *Server) handleConfigCmd(c *Client, cmd ControlCommand) {
 		return
 	}
 
+	var cleanDialBind string
+	if cmd.DialBind != nil {
+		rawBind := strings.TrimSpace(*cmd.DialBind)
+		if rawBind != "" {
+			var err error
+			cleanDialBind, err = session.NormalizeHost("dialBindHost", rawBind)
+			if err != nil {
+				s.sendClientError(c, "invalid_nic", oneLine(err.Error()))
+				return
+			}
+			if _, err := discovery.ResolveBindHost(cleanDialBind); err != nil {
+				// Allow injected test interfaces when ListInterfaces override is used in unit tests.
+				if s.opts.ListInterfaces == nil || !hasInterfaceMatch(s.listInterfaces(), cleanDialBind) {
+					s.sendClientError(c, "invalid_nic", oneLine(err.Error()))
+					return
+				}
+			}
+		}
+	}
+
 	// Hot QR / Wi-Fi metadata updates: apply immediately under prefMu without
 	// ever stopping or restarting the HU engine.
 	if cmd.WifiSSID != nil || cmd.WifiPassword != nil {
@@ -795,7 +893,7 @@ func (s *Server) handleConfigCmd(c *Client, cmd ControlCommand) {
 	}
 
 	// If only Wi-Fi/QR metadata fields were sent, broadcast updated state right away.
-	if cmd.PhoneHost == nil && cmd.ProbePort == nil && cmd.MaxStreamMB == nil && cmd.RecordStream == nil {
+	if cmd.PhoneHost == nil && cmd.DialBind == nil && cmd.ProbePort == nil && cmd.MaxStreamMB == nil && cmd.RecordStream == nil {
 		s.broadcastState(true)
 		return
 	}
@@ -807,6 +905,10 @@ func (s *Server) handleConfigCmd(c *Client, cmd ControlCommand) {
 
 	if cmd.ProbePort != nil && *cmd.ProbePort != cfg.ProbePort {
 		cfg.ProbePort = *cmd.ProbePort
+		netChanged = true
+	}
+	if cmd.DialBind != nil && cleanDialBind != cfg.DialBindHost {
+		cfg.DialBindHost = cleanDialBind
 		netChanged = true
 	}
 	clearedPhoneHost := false
@@ -958,6 +1060,10 @@ func (s *Server) buildStateMessage(snap session.Snapshot) StateMessage {
 	if endpoints == nil {
 		endpoints = make([]EndpointInfo, 0)
 	}
+	interfaces := s.listInterfaces()
+	if interfaces == nil {
+		interfaces = make([]NetIfaceInfo, 0)
+	}
 
 	endpoint := primaryEndpoint(cfg.Mode, probePort, endpoints)
 	capW, capH := s.eng.CaptureSize()
@@ -994,6 +1100,21 @@ func (s *Server) buildStateMessage(snap session.Snapshot) StateMessage {
 	qrSN := s.qrSN
 	s.prefMu.RUnlock()
 
+	// When DialBindHost is pinned in HU mode, reflect the chosen NIC's IP in endpoint
+	// and its hardware MAC in qrMac / qrPayload.
+	if cfg.Mode != session.ModeLoopback && cfg.DialBindHost != "" {
+		if pinned, ok := findInterfaceMatch(interfaces, cfg.DialBindHost); ok {
+			if pinned.IP != "" {
+				endpoint = fmt.Sprintf("%s:%d", pinned.IP, probePort)
+			}
+			if pinned.MAC != "" {
+				qrMAC = pinned.MAC
+			}
+		} else if target, err := discovery.ResolveBindHost(cfg.DialBindHost); err == nil && target.Pinned() {
+			endpoint = fmt.Sprintf("%s:%d", target.Addr.String(), probePort)
+		}
+	}
+
 	qrPayload := BuildOfficialQRPayload(wifiSSID, wifiPassword, wifiAuth, qrMAC, qrSN)
 
 	return StateMessage{
@@ -1008,6 +1129,8 @@ func (s *Server) buildStateMessage(snap session.Snapshot) StateMessage {
 		MDNSActive:      mdnsActive,
 		Endpoint:        endpoint,
 		Endpoints:       endpoints,
+		DialBind:        cfg.DialBindHost,
+		Interfaces:      interfaces,
 		ProbePort:       probePort,
 		ProbeShifted:    snap.Ports.ProbeShifted,
 		PhoneAddr:       snap.PhoneAddr.Effective,
@@ -1023,6 +1146,7 @@ func (s *Server) buildStateMessage(snap session.Snapshot) StateMessage {
 			Mode:         string(cfg.Mode),
 			ProbePort:    cfg.ProbePort,
 			PhoneHost:    phoneHostCfg,
+			DialBind:     cfg.DialBindHost,
 			MaxStreamMB:  cfg.MaxStreamMB,
 			RecordStream: cfg.RecordStream,
 		},
@@ -1120,11 +1244,25 @@ func primaryEndpoint(mode session.Mode, probePort int, endpoints []EndpointInfo)
 }
 
 func discoverLocalEndpoints(port int) []EndpointInfo {
+	ifaces := discoverNetInterfaces()
+	out := make([]EndpointInfo, 0, len(ifaces))
+	for _, item := range ifaces {
+		out = append(out, EndpointInfo{
+			Iface:  item.Name,
+			IP:     item.IP,
+			Port:   port,
+			Tunnel: item.Tunnel,
+		})
+	}
+	return out
+}
+
+func discoverNetInterfaces() []NetIfaceInfo {
 	ifaces, err := net.Interfaces()
 	if err != nil {
-		return make([]EndpointInfo, 0)
+		return make([]NetIfaceInfo, 0)
 	}
-	out := make([]EndpointInfo, 0, len(ifaces))
+	out := make([]NetIfaceInfo, 0, len(ifaces))
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -1133,7 +1271,11 @@ func discoverLocalEndpoints(port int) []EndpointInfo {
 		if err != nil {
 			continue
 		}
-		tunnel := discovery.IsVirtualIface(iface.Name)
+		mac := ""
+		if isUsableMAC(iface.HardwareAddr) {
+			mac = strings.ToUpper(iface.HardwareAddr.String())
+		}
+		virtualName := discovery.IsVirtualIface(iface.Name)
 		for _, addr := range addrs {
 			ipNet, ok := addr.(*net.IPNet)
 			if !ok {
@@ -1143,20 +1285,52 @@ func discoverLocalEndpoints(port int) []EndpointInfo {
 			if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLoopback() {
 				continue
 			}
-			out = append(out, EndpointInfo{
-				Iface:  iface.Name,
+			parsed, ok := netip.AddrFromSlice(ip)
+			tunnel := virtualName || (ok && discovery.IsTunnelAddr(parsed))
+			ones, _ := ipNet.Mask.Size()
+			cidr := ip.String()
+			if ones > 0 {
+				cidr = fmt.Sprintf("%s/%d", ip.String(), ones)
+			}
+			out = append(out, NetIfaceInfo{
+				Name:   iface.Name,
 				IP:     ip.String(),
-				Port:   port,
+				CIDR:   cidr,
+				MAC:    mac,
 				Tunnel: tunnel,
 			})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return endpointRank(out[i]) < endpointRank(out[j]) ||
-			(endpointRank(out[i]) == endpointRank(out[j]) &&
-				(out[i].Iface < out[j].Iface || (out[i].Iface == out[j].Iface && out[i].IP < out[j].IP)))
+		ri := endpointRank(EndpointInfo{Iface: out[i].Name, IP: out[i].IP, Tunnel: out[i].Tunnel})
+		rj := endpointRank(EndpointInfo{Iface: out[j].Name, IP: out[j].IP, Tunnel: out[j].Tunnel})
+		if ri != rj {
+			return ri < rj
+		}
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].IP < out[j].IP
 	})
 	return out
+}
+
+func findInterfaceMatch(ifaces []NetIfaceInfo, spec string) (NetIfaceInfo, bool) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return NetIfaceInfo{}, false
+	}
+	for _, item := range ifaces {
+		if item.IP == spec || strings.EqualFold(item.Name, spec) {
+			return item, true
+		}
+	}
+	return NetIfaceInfo{}, false
+}
+
+func hasInterfaceMatch(ifaces []NetIfaceInfo, spec string) bool {
+	_, ok := findInterfaceMatch(ifaces, spec)
+	return ok
 }
 
 func endpointRank(ep EndpointInfo) int {

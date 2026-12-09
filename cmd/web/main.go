@@ -1,10 +1,12 @@
 // Command web runs the lean headless HTTP + binary WebSocket EasyConn bridge
-// (zero Wails, zero CGO) that connects real iPhone/Android/Simulator devices to
-// the browser Wasm/WebCodecs frontend (local or GitHub Pages).
+// (zero Wails) that connects real iPhone/Android/Simulator devices to
+// the browser Wasm/WebCodecs frontend (local or GitHub Pages), with optional
+// native system tray integration on Windows and macOS.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,7 +14,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,16 +27,25 @@ import (
 	"zeeho-cast-server/internal/web"
 )
 
+const pagesURL = "https://zeewho-labs.github.io/cast-server/"
+
+type trayConfig struct {
+	OpenURL  string
+	LocalURL string
+	Tooltip  string
+}
+
 func main() {
 	httpAddr := flag.String("http", ":8080", "HTTP/WebSocket listen address")
 	staticDir := flag.String("static", "", "Optional static SPA directory (overrides embedded dist)")
 	allowOrigins := flag.String("allow-origins", "", "Comma-separated extra allowed CORS/WS origins")
 	autoStart := flag.Bool("autostart", true, "Start EasyConn engine automatically on launch")
+	noTray := flag.Bool("no-tray", false, "Disable native system tray icon and run headless")
 
 	mode := flag.String("mode", string(session.ModeHU), "Engine mode: hu|loopback")
 	variant := flag.String("variant", string(protocol.VariantMediaProject), "Port variant: mediaProject|rv")
 	probeBind := flag.String("probe-bind", "0.0.0.0", "Probe bind IP or interface name (e.g. en0)")
-	dialBind := flag.String("dial-bind", "", "Dial source IP or interface name (empty = OS route)")
+	dialBind := flag.String("dial-bind", "", "Dial source IP or interface name (empty = auto same-subnet)")
 	probePort := flag.Int("probe-port", 0, "Probe port (default 10930)")
 	pxcPort := flag.Int("pxc-port", 0, "PXC port (default by variant)")
 	ctrlPort := flag.Int("ctrl-port", 0, "Mirror Ctrl port (default by variant)")
@@ -50,9 +63,9 @@ func main() {
 	maxStreamMB := flag.Int("max-stream-mb", 512, "Maximum recorded stream size in MB (0 = unlimited)")
 	level := flag.String("level", "info", "Log level: debug|info|warn|error")
 
-	wifiSSIDFlag := flag.String("ssid", "", "Explicit Wi-Fi SSID for official ZEEHO QR link (env ZEEHO_CAST_WIFI_SSID)")
-	wifiPassFlag := flag.String("wifi-pass", "", "Optional Wi-Fi password for official ZEEHO QR link (env ZEEHO_CAST_WIFI_PASS)")
-	wifiAuthFlag := flag.String("wifi-auth", web.DefaultQRAuth, "Wi-Fi auth mode for official ZEEHO QR link")
+	wifiSSIDFlag := flag.String("ssid", "", "Explicit Wi-Fi SSID for official QR link (env ZEEHO_CAST_WIFI_SSID)")
+	wifiPassFlag := flag.String("wifi-pass", "", "Optional Wi-Fi password for official QR link (env ZEEHO_CAST_WIFI_PASS)")
+	wifiAuthFlag := flag.String("wifi-auth", web.DefaultQRAuth, "Wi-Fi auth mode for official QR link")
 	flag.Parse()
 
 	given := map[string]bool{}
@@ -132,11 +145,34 @@ func main() {
 		os.Exit(2)
 	}
 
+	// Bind HTTP listener early so double-clicking an already-running instance
+	// detects the existing bridge cleanly without touching EasyConn ports.
+	ln, err := net.Listen("tcp", *httpAddr)
+	if err != nil {
+		if port := parsePort(*httpAddr); port > 0 && isBridgeAlive(port) {
+			openURL, _ := buildBrowserURLs(port)
+			console.Printf("bridge already running on 127.0.0.1:%d", port)
+			if !*noTray {
+				openBrowser(openURL)
+			}
+			os.Exit(0)
+		}
+		console.Printf("failed to listen on %s: %v", *httpAddr, err)
+		os.Exit(1)
+	}
+
+	var bridgePtr atomic.Pointer[web.Server]
 	reporter := obs.New("sys")
-	reporter.OnLog = console.Log
+	reporter.OnLog = func(rec obs.Record) {
+		console.Log(rec)
+		if b := bridgePtr.Load(); b != nil {
+			b.PushLog(rec)
+		}
+	}
 
 	eng := engine.New(reporter)
 	if _, err := eng.SetConfig(cfg); err != nil {
+		_ = ln.Close()
 		console.Printf("invalid config: %v", err)
 		os.Exit(2)
 	}
@@ -166,6 +202,7 @@ func main() {
 		WifiPassword: wifiPass,
 		WifiAuth:     *wifiAuthFlag,
 	})
+	bridgePtr.Store(bridge)
 	defer bridge.Close()
 
 	if *autoStart {
@@ -174,43 +211,49 @@ func main() {
 		}
 	}
 
-	ln, err := net.Listen("tcp", *httpAddr)
-	if err != nil {
-		console.Printf("failed to listen on %s: %v", *httpAddr, err)
-		_ = eng.Stop()
-		os.Exit(1)
-	}
-
 	httpSrv := &http.Server{
 		Handler:           bridge.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	boundPort := parsePort(ln.Addr().String())
+	openURL, localURL := buildBrowserURLs(boundPort)
 	printStartupBanner(console, ln.Addr().String(), eng, cfg)
 
-	errCh := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+			console.Printf("http server error: %v", err)
+			cancel()
 		}
-		close(errCh)
 	}()
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-
-	select {
-	case sig := <-sigCh:
-		console.Printf("received %s, shutting down...", sig)
-	case err := <-errCh:
-		if err != nil {
-			console.Printf("http server error: %v", err)
+	go func() {
+		select {
+		case sig := <-sigCh:
+			console.Printf("received %s, shutting down...", sig)
+			cancel()
+		case <-ctx.Done():
 		}
+	}()
+
+	if *noTray {
+		<-ctx.Done()
+	} else {
+		runTray(ctx, cancel, trayConfig{
+			OpenURL:  openURL,
+			LocalURL: localURL,
+			Tooltip:  fmt.Sprintf("Cast Bridge (:%d)", boundPort),
+		})
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = httpSrv.Shutdown(ctx)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
 	bridge.Close()
 	if err := eng.Stop(); err != nil {
 		console.Printf("engine stop error: %v", err)
@@ -235,6 +278,46 @@ func defaultWebConfig() session.Config {
 	return cfg
 }
 
+func buildBrowserURLs(port int) (openURL, localURL string) {
+	if port <= 0 {
+		port = 8080
+	}
+	localURL = fmt.Sprintf("http://127.0.0.1:%d/", port)
+	openURL = pagesURL
+	if port != 8080 {
+		openURL = fmt.Sprintf("%s?bridge=127.0.0.1:%d", pagesURL, port)
+	}
+	return openURL, localURL
+}
+
+func parsePort(addr string) int {
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return 0
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil || p <= 0 {
+		return 0
+	}
+	return p
+}
+
+func isBridgeAlive(port int) bool {
+	client := &http.Client{Timeout: 400 * time.Millisecond}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/api/health", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var h struct {
+		OK bool `json:"ok"`
+	}
+	return json.NewDecoder(resp.Body).Decode(&h) == nil && h.OK
+}
+
 func printStartupBanner(console *obs.Console, listenAddr string, eng *engine.Engine, cfg session.Config) {
 	displayHost := listenAddr
 	if host, port, err := net.SplitHostPort(listenAddr); err == nil {
@@ -247,11 +330,14 @@ func printStartupBanner(console *obs.Console, listenAddr string, eng *engine.Eng
 	if probePort <= 0 {
 		probePort = cfg.ProbePort
 	}
-	console.Printf("=== ZEEHO Cast Web Bridge ===")
+	console.Printf("=== Cast Web Bridge ===")
 	console.Printf("UI / API   http://%s", displayHost)
 	console.Printf("WebSocket  ws://%s/ws", displayHost)
 	console.Printf("Mode       %s  mDNS=%v (%s.%s)  probe=%d  allowSelfProbe=%v  record=%v",
 		cfg.Mode, cfg.AdvertiseMDNS, cfg.ServiceInstance, protocol.ServiceType, probePort, cfg.AllowSelfProbe, cfg.RecordStream)
+	if cfg.DialBindHost != "" {
+		console.Printf("NIC Bind   %s", cfg.DialBindHost)
+	}
 	if cfg.PhoneHost != "" {
 		console.Printf("Target     %s (%s)", cfg.PhoneHost, cfg.PhoneAddrPolicy)
 	}

@@ -57,6 +57,9 @@ wasm:
 web:
 	CGO_ENABLED=0 go build -o bin/zeeho-web ./cmd/web
 
+web-windows:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w -H=windowsgui" -o bin/zeeho-web-windows-amd64.exe ./cmd/web
+
 build-web: wasm
 	cd frontend && npm ci && npm run build
 	find internal/web/dist -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true

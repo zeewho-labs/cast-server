@@ -35,11 +35,31 @@ func TestPrepareBindsDefaultsToWildcardAndSystemSource(t *testing.T) {
 	if sim.dialBindTarget().Pinned() {
 		t.Fatalf("默认不该钉死源地址: %+v", sim.dialBindTarget())
 	}
-	if sim.dialLocalAddr("192.168.1.20") != nil {
-		t.Fatal("没指定源地址时必须让内核自己挑")
+	if sim.dialLocalAddr("203.0.113.20") != nil {
+		t.Fatal("没指定源地址且目标不在任何本机物理网段时必须让内核自己挑")
+	}
+	if sim.dialLocalAddr("127.0.0.1") != nil {
+		t.Fatal("回环目标不该绑定物理源地址")
 	}
 	if !sink.find(obs.Info, "本地绑定") {
 		t.Fatalf("绑定决策必须进日志，那是排查走错网卡的第一现场\n%s", sink.dump())
+	}
+}
+
+func TestDialLocalAddrAutoSelectsSameSubnetPhysicalNIC(t *testing.T) {
+	sink := &logSink{}
+	sim := newBindSimulator(t, sink, nil)
+	if err := sim.prepareBinds(); err != nil {
+		t.Fatalf("prepareBinds: %v", err)
+	}
+	lanIP := firstNonVirtualLocalIPv4(t)
+	local := sim.dialLocalAddr(lanIP)
+	if local == nil {
+		t.Fatalf("目标 %s 与本机物理网卡同网段，应自动绑定物理源地址以绕过 TUN", lanIP)
+	}
+	tcp, ok := local.(*net.TCPAddr)
+	if !ok || tcp.IP.String() != lanIP {
+		t.Fatalf("自动匹配的源地址 = %v, 期望 %s", local, lanIP)
 	}
 }
 

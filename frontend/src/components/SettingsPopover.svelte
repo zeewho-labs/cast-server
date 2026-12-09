@@ -1,12 +1,18 @@
 <script lang="ts">
   import { createEventDispatcher } from 'svelte';
-  import { isValidClientHost, type CastMode } from '../lib/protocol';
+  import {
+    isValidClientHost,
+    type CastMode,
+    type NetIfaceInfo,
+  } from '../lib/protocol';
 
   export let open = false;
   export let running = false;
   export let mode: CastMode = 'hu';
   export let bridgeOnline = false;
   export let clientIp = '';
+  export let dialBind = '';
+  export let interfaces: NetIfaceInfo[] = [];
   export let wifiSsid = '';
   export let wifiPassword = '';
   export let probePort = 10930;
@@ -18,6 +24,7 @@
   const dispatch = createEventDispatcher<{
     clientIpChange: { value: string };
     commitClientIp: { phoneHost: string };
+    commitDialBind: { dialBind: string };
     wifiSsidChange: { value: string };
     commitWifiSsid: { value: string };
     wifiPassChange: { value: string };
@@ -47,6 +54,19 @@
   $: if (!bridgeFocused) bridgeDraft = bridgeAddress;
 
   $: netLocked = running || mode === 'demo' || !bridgeOnline;
+  $: nicDisabled = !bridgeOnline || mode === 'demo';
+  $: physicalIfaces = interfaces.filter((i) => !i.tunnel);
+  $: tunnelIfaces = interfaces.filter((i) => i.tunnel);
+  $: matchedIface = dialBind
+    ? interfaces.find((i) => i.ip === dialBind || i.name === dialBind)
+    : undefined;
+  $: selectedNicValue = matchedIface ? matchedIface.ip : dialBind;
+  $: hasCustomNicOption = Boolean(dialBind) && !matchedIface;
+
+  function onNicChange(ev: Event): void {
+    const val = (ev.currentTarget as HTMLSelectElement).value;
+    dispatch('commitDialBind', { dialBind: val });
+  }
 
   function onClientInput(ev: Event): void {
     dispatch('clientIpChange', {
@@ -209,7 +229,41 @@
         {/if}
       </div>
 
-      <!-- Row 2: SSID (always enabled) -->
+      <!-- Row 2: NIC (always enabled when bridge online & not demo) -->
+      <label class="row-label" for="pop-nic">NIC</label>
+      <div class="input-wrap select-wrap" class:disabled={nicDisabled}>
+        <select
+          id="pop-nic"
+          class="field-select mono"
+          disabled={nicDisabled}
+          value={selectedNicValue}
+          on:change={onNicChange}
+        >
+          <option value="">Auto</option>
+          {#if hasCustomNicOption}
+            <option value={dialBind}>{dialBind}</option>
+          {/if}
+          {#each physicalIfaces as iface (iface.ip + ':' + iface.name)}
+            <option value={iface.ip}>{iface.name} · {iface.ip}</option>
+          {/each}
+          {#each tunnelIfaces as iface (iface.ip + ':' + iface.name)}
+            <option value={iface.ip}>{iface.name} · {iface.ip} (TUN)</option>
+          {/each}
+        </select>
+        <span class="select-chevron" aria-hidden="true">
+          <svg viewBox="0 0 10 10" width="10" height="10" fill="none">
+            <path
+              d="M2.2 3.8L5 6.6L7.8 3.8"
+              stroke="currentColor"
+              stroke-width="1.35"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </span>
+      </div>
+
+      <!-- Row 3: SSID (always enabled) -->
       <label class="row-label" for="pop-wifi-ssid">SSID</label>
       <div class="input-wrap">
         <input
@@ -396,7 +450,7 @@
     position: absolute;
     bottom: 54px;
     right: 0;
-    width: 264px;
+    width: 280px;
     padding: 12px;
     border-radius: 14px;
     background: var(--hud-popover);
@@ -476,6 +530,48 @@
 
   .field-input::placeholder {
     color: var(--ink-muted);
+  }
+
+  .select-wrap {
+    position: relative;
+    padding-right: 22px;
+  }
+
+  .field-select {
+    flex: 1;
+    min-width: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: transparent;
+    color: var(--ink-primary);
+    font-size: 11.5px;
+    outline: none;
+    appearance: none;
+    -webkit-appearance: none;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .field-select:disabled {
+    cursor: default;
+  }
+
+  .field-select option {
+    background: #0d1118;
+    color: #f2f5fa;
+  }
+
+  .select-chevron {
+    position: absolute;
+    right: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-muted);
+    pointer-events: none;
   }
 
   .inline-icon {

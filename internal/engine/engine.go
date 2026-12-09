@@ -165,6 +165,11 @@ func (e *Engine) startRoles(ctx context.Context, cfg session.Config) error {
 		var advertiser hu.Advertiser
 		if cfg.AdvertiseMDNS {
 			ad := discovery.NewAdvertiser()
+			if cfg.DialBindHost != "" {
+				if target, err := discovery.ResolveBindHost(cfg.DialBindHost); err == nil && target.Pinned() {
+					ad.SetBind(target.Iface, target.Addr.AsSlice())
+				}
+			}
 			advertiser = ad
 			e.mu.Lock()
 			e.advertiser = ad

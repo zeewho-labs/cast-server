@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 )
@@ -187,5 +188,60 @@ func TestInVirtualSubnet(t *testing.T) {
 	}
 	if _, ok := inVirtualSubnet("not-an-ip", prefixes); ok {
 		t.Fatal("非法地址不该命中")
+	}
+}
+
+func TestIsVirtualIfaceWindowsAndTunnelAddrs(t *testing.T) {
+	virtualNames := []string{
+		"Meta", "Clash", "Clash Tunnel", "mihomo", "Wintun Userspace Tunnel",
+		"sing-tun", "vEthernet (Default Switch)", "Hyper-V Virtual Ethernet",
+		"VMware Network Adapter VMnet8", "VirtualBox Host-Only Ethernet Adapter",
+		"WireGuard Tunnel", "OpenVPN TAP-Windows6", "ZeroTier One", "NordLynx",
+	}
+	for _, name := range virtualNames {
+		if !IsVirtualIface(name) {
+			t.Fatalf("IsVirtualIface(%q) = false, want true", name)
+		}
+	}
+	physicalNames := []string{"WLAN", "Wi-Fi", "Wi-Fi 2", "Ethernet", "以太网", "en0", "en1", "eth0"}
+	for _, name := range physicalNames {
+		if IsVirtualIface(name) {
+			t.Fatalf("IsVirtualIface(%q) = true, want false", name)
+		}
+	}
+
+	tunnelIPs := []string{"198.18.0.1", "198.19.255.254", "100.64.0.9", "100.127.255.1"}
+	for _, raw := range tunnelIPs {
+		if !IsTunnelAddr(netip.MustParseAddr(raw)) {
+			t.Fatalf("IsTunnelAddr(%s) = false, want true", raw)
+		}
+	}
+	lanIPs := []string{"192.168.17.15", "192.168.1.10", "10.0.0.5", "172.16.1.2", "127.0.0.1"}
+	for _, raw := range lanIPs {
+		if IsTunnelAddr(netip.MustParseAddr(raw)) {
+			t.Fatalf("IsTunnelAddr(%s) = true, want false", raw)
+		}
+	}
+}
+
+func TestSameSubnetSourceBypassesClashTUNAndLongestPrefixWins(t *testing.T) {
+	subnets := []localSubnet{
+		{addr: netip.MustParseAddr("198.18.0.1"), prefix: mustPrefix(t, "198.18.0.0/15"), iface: "Meta"},
+		{addr: netip.MustParseAddr("192.168.0.10"), prefix: mustPrefix(t, "192.168.0.0/16"), iface: "Ethernet"},
+		{addr: netip.MustParseAddr("192.168.17.10"), prefix: mustPrefix(t, "192.168.17.0/24"), iface: "WLAN"},
+		{addr: netip.MustParseAddr("192.168.17.99"), prefix: mustPrefix(t, "192.168.17.0/24"), iface: "Clash"},
+		{addr: netip.MustParseAddr("127.0.0.1"), prefix: mustPrefix(t, "127.0.0.0/8"), iface: "lo0", loopback: true},
+	}
+
+	// Longest physical prefix /24 (WLAN) wins over /16 (Ethernet) and ignores virtual Clash / Meta.
+	got, ok := sameSubnetSource("192.168.17.15", subnets)
+	if !ok || got.Addr.String() != "192.168.17.10" || got.Iface != "WLAN" {
+		t.Fatalf("sameSubnetSource(192.168.17.15) = %+v (ok=%v), want 192.168.17.10@WLAN", got, ok)
+	}
+	// Loopback and tunnel targets and unmatched external IPs return false (let OS route).
+	for _, target := range []string{"127.0.0.1", "198.18.0.5", "10.20.30.40", "203.0.113.20"} {
+		if got, ok := sameSubnetSource(target, subnets); ok {
+			t.Fatalf("sameSubnetSource(%s) should not match, got %+v", target, got)
+		}
 	}
 }

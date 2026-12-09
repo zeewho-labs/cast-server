@@ -21,12 +21,16 @@
   export let fullscreen = false;
   export let hudHidden = false;
   export let settingsOpen = false;
+  export let logOpen = false;
+  export let logUnreadLevel: 'none' | 'warn' | 'error' = 'none';
+  export let logCount = 0;
 
   const dispatch = createEventDispatcher<{
     selectMode: { mode: CastMode };
     toggleRun: void;
     toggleRec: void;
     toggleFullscreen: void;
+    toggleLog: void;
     toggleSettings: void;
   }>();
 
@@ -70,12 +74,15 @@
   });
 </script>
 
-<div class="hud-dock" class:is-hidden={fullscreen && isStreaming && hudHidden && !settingsOpen}>
+<div
+  class="hud-dock"
+  class:is-hidden={fullscreen && isStreaming && hudHidden && !settingsOpen && !logOpen}
+>
   <slot name="popover" />
 
   <div
     class="hud-capsule"
-    class:auto-dim={isStreaming && !settingsOpen}
+    class:auto-dim={isStreaming && !settingsOpen && !logOpen}
     role="toolbar"
     aria-label="ZEEHO"
   >
@@ -245,6 +252,32 @@
           {/if}
         </svg>
         <span>{fullscreen ? 'Exit' : 'Full'}</span>
+      </button>
+
+      <button
+        type="button"
+        class="util-btn log-btn"
+        class:open={logOpen}
+        disabled={mode === 'demo' && !bridgeOnline && logCount === 0}
+        aria-expanded={logOpen}
+        on:click={() => dispatch('toggleLog')}
+      >
+        <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+          <path
+            d="M2.2 3.5H11.8M2.2 7H9.2M2.2 10.5H10.6"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+          />
+        </svg>
+        <span>Log</span>
+        {#if !logOpen && logUnreadLevel !== 'none'}
+          <span
+            class="log-alert-dot"
+            class:is-error={logUnreadLevel === 'error'}
+            class:is-warn={logUnreadLevel === 'warn'}
+          />
+        {/if}
       </button>
 
       <button
@@ -699,6 +732,32 @@
 
   .gear-btn.open svg {
     transform: rotate(45deg);
+  }
+
+  .log-btn {
+    position: relative;
+    padding: 0 9px;
+  }
+
+  .log-btn.open {
+    color: var(--accent-cyan);
+    background: var(--accent-cyan-soft);
+    border-color: rgba(42, 232, 255, 0.28);
+  }
+
+  .log-alert-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .log-alert-dot.is-warn {
+    background: var(--state-listening);
+  }
+
+  .log-alert-dot.is-error {
+    background: var(--state-error);
   }
 
   @media (max-width: 980px) {

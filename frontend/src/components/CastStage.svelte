@@ -14,6 +14,7 @@
     splitEndpoint,
     type CastMode,
     type CastStatus,
+    type NetIfaceInfo,
   } from '../lib/protocol';
   import { buildQrSvgModel } from '../lib/qrcode';
 
@@ -33,6 +34,8 @@
   export let probePort = 10930;
   export let probeShifted = false;
   export let clientIp = '';
+  export let dialBind = '';
+  export let interfaces: NetIfaceInfo[] = [];
   export let wifiSsid = '';
   export let qrPayload = '';
   export let onCanvasReady: (canvas: HTMLCanvasElement) => void = () => {};
@@ -112,6 +115,9 @@
   $: qrModel = mode === 'hu' && qrPayload ? buildQrSvgModel(qrPayload) : null;
   $: qrReady = qrModel !== null;
   $: bridgeTarget = getBridgeTarget(platformId);
+  $: pinnedNicName = dialBind
+    ? interfaces.find((i) => i.ip === dialBind || i.name === dialBind)?.name ?? dialBind
+    : '';
 
   $: resolvedAuraRgb =
     status === 'error'
@@ -617,6 +623,9 @@
                           class:shifted={probeShifted}>{epParts.port}</span
                         >{/if}
                     </span>
+                    {#if pinnedNicName}
+                      <span class="nic-chip mono">{pinnedNicName}</span>
+                    {/if}
                     <span class="copy-glyph" aria-hidden="true">
                       {#if copied}
                         <svg viewBox="0 0 12 12" width="12" height="12" fill="none">
@@ -1421,6 +1430,21 @@
 
   .discovery-pill.full-pill .copy-glyph {
     margin-left: auto;
+  }
+
+  .nic-chip {
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.4;
+    padding: 1px 6px;
+    border-radius: 9999px;
+    background: var(--accent-cyan-soft);
+    color: var(--accent-cyan);
+    max-width: 84px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
   }
 
   .discovery-pill:not(.static-pill):hover {

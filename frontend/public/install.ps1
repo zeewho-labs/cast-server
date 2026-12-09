@@ -24,5 +24,6 @@ if ($NoRun) {
     exit 0
 }
 
-Write-Host "Starting $BinPath -http :8080 (Ctrl+C to stop)..."
-& $BinPath -http :8080
+Write-Host "Starting Cast Bridge in system tray..."
+Start-Process -FilePath $BinPath -ArgumentList "-http", ":8080"
+Write-Host "Running in system tray (http://127.0.0.1:8080)"

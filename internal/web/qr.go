@@ -2,6 +2,7 @@ package web
 
 import (
 	"net"
+	"net/netip"
 	"sort"
 	"strings"
 
@@ -171,6 +172,8 @@ func macInterfaceRank(iface net.Interface) int {
 
 	hasPrivateV4 := false
 	hasAnyV4 := false
+	hasOnlyTunnelV4 := true
+	sawV4 := false
 	if addrs, err := iface.Addrs(); err == nil {
 		for _, addr := range addrs {
 			ipNet, ok := addr.(*net.IPNet)
@@ -181,12 +184,20 @@ func macInterfaceRank(iface net.Interface) int {
 			if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLoopback() {
 				continue
 			}
+			sawV4 = true
+			if parsed, ok := netip.AddrFromSlice(ip); ok && discovery.IsTunnelAddr(parsed) {
+				continue
+			}
+			hasOnlyTunnelV4 = false
 			hasAnyV4 = true
 			if ip.IsPrivate() {
 				hasPrivateV4 = true
 				break
 			}
 		}
+	}
+	if sawV4 && hasOnlyTunnelV4 {
+		return 100
 	}
 
 	switch {

@@ -1094,6 +1094,163 @@ func TestQRWifiHotConfigAndMetricsSecurityHygiene(t *testing.T) {
 	}
 }
 
+func TestNICSelectionDialBindUpdatesEndpointAndQRMAC(t *testing.T) {
+	mockIfaces := []NetIfaceInfo{
+		{Name: "WLAN", IP: "192.168.17.10", CIDR: "192.168.17.10/24", MAC: "11:22:33:44:55:66", Tunnel: false},
+		{Name: "Ethernet 2", IP: "10.0.0.5", CIDR: "10.0.0.5/24", MAC: "AA:BB:CC:DD:EE:02", Tunnel: false},
+		{Name: "Meta", IP: "198.18.0.1", CIDR: "198.18.0.1/15", MAC: "00:FF:11:22:33:44", Tunnel: true},
+	}
+
+	_, eng, ts := newTestServer(t, func(cfg *session.Config) {
+		cfg.Mode = session.ModeHU
+		cfg.AdvertiseMDNS = false
+	}, Options{
+		WifiSSID:       "TestWiFi",
+		QRMAC:          "02:00:00:00:00:01",
+		ListInterfaces: func() []NetIfaceInfo { return mockIfaces },
+	})
+
+	conn, _, err := dialTestWS(t, ts, "")
+	if err != nil {
+		t.Fatalf("dial WS: %v", err)
+	}
+	defer conn.Close()
+
+	initSt := readNextState(t, conn, 2*time.Second, nil)
+	if len(initSt.Interfaces) != 3 || initSt.DialBind != "" {
+		t.Fatalf("unexpected initial NIC state: dialBind=%q ifaces=%+v", initSt.DialBind, initSt.Interfaces)
+	}
+
+	// Pin to Ethernet 2 via IP (handles Windows interface names with spaces).
+	if err := conn.WriteJSON(map[string]any{"cmd": "config", "dialBind": "10.0.0.5"}); err != nil {
+		t.Fatal(err)
+	}
+	pinnedSt := readNextState(t, conn, 2*time.Second, func(st StateMessage) bool {
+		return st.DialBind == "10.0.0.5"
+	})
+	if pinnedSt.Config.DialBind != "10.0.0.5" || eng.Config().DialBindHost != "10.0.0.5" {
+		t.Fatalf("dialBind not persisted: state=%q cfg=%q", pinnedSt.Config.DialBind, eng.Config().DialBindHost)
+	}
+	if !strings.HasPrefix(pinnedSt.Endpoint, "10.0.0.5:") {
+		t.Fatalf("pinned endpoint = %q, want prefix 10.0.0.5:", pinnedSt.Endpoint)
+	}
+	if pinnedSt.QRMAC != "AA:BB:CC:DD:EE:02" || !strings.Contains(pinnedSt.QRPayload, "mac=AA%3ABB%3ACC%3ADD%3AEE%3A02") {
+		t.Fatalf("pinned qrMac/qrPayload not updated: mac=%q payload=%s", pinnedSt.QRMAC, pinnedSt.QRPayload)
+	}
+
+	// Verify /api/metrics also includes dialBind and interfaces.
+	mResp, err := http.Get(ts.URL + "/api/metrics")
+	if err != nil {
+		t.Fatalf("GET /api/metrics: %v", err)
+	}
+	var m MetricsResponse
+	_ = json.NewDecoder(mResp.Body).Decode(&m)
+	_ = mResp.Body.Close()
+	if m.DialBind != "10.0.0.5" || len(m.Interfaces) != 3 {
+		t.Fatalf("unexpected /api/metrics NIC fields: dialBind=%q len=%d", m.DialBind, len(m.Interfaces))
+	}
+
+	// Reject unknown NIC address cleanly with invalid_nic error.
+	if err := conn.WriteJSON(map[string]any{"cmd": "config", "dialBind": "203.0.113.99"}); err != nil {
+		t.Fatal(err)
+	}
+	errMsg := readNextError(t, conn, 2*time.Second)
+	if errMsg.Code != "invalid_nic" {
+		t.Fatalf("expected invalid_nic error, got %+v", errMsg)
+	}
+
+	// Clear dialBind back to "" (Auto).
+	if err := conn.WriteJSON(map[string]any{"cmd": "config", "dialBind": ""}); err != nil {
+		t.Fatal(err)
+	}
+	autoSt := readNextState(t, conn, 2*time.Second, func(st StateMessage) bool {
+		return st.DialBind == ""
+	})
+	if eng.Config().DialBindHost != "" || autoSt.QRMAC != "02:00:00:00:00:01" {
+		t.Fatalf("clearing dialBind did not restore Auto: host=%q mac=%q", eng.Config().DialBindHost, autoSt.QRMAC)
+	}
+}
+
+func TestBridgeLogBufferStreamingBacklogAndClear(t *testing.T) {
+	// 1. Pure ring cap test (200 entries max).
+	lb := NewLogBuffer(200)
+	for i := uint64(1); i <= 230; i++ {
+		lb.Push(obs.Record{Seq: i, At: int64(i * 10), Level: obs.Info, Role: "hu", Tag: obs.TagSys, Msg: "entry"})
+	}
+	snap := lb.Snapshot()
+	if len(snap) != 200 || snap[0].Seq != 31 || snap[199].Seq != 230 {
+		t.Fatalf("ring buffer cap wrong: len=%d first=%d last=%d", len(snap), snap[0].Seq, snap[len(snap)-1].Seq)
+	}
+
+	// 2. End-to-end WS backlog, live append batching, debug DATA filtering, and clearLogs.
+	srv, _, ts := newTestServer(t, func(cfg *session.Config) {
+		cfg.LogLevel = "info"
+	}, Options{
+		LogFlushPeriod: 25 * time.Millisecond,
+	})
+
+	// Push pre-connect backlog entries (plus one debug DATA entry that should be filtered out).
+	srv.PushLog(obs.Record{Seq: 1, At: 1000, Level: obs.Info, Role: "sys", Tag: obs.TagSys, Msg: "bridge ready"})
+	srv.PushLog(obs.Record{Seq: 2, At: 1001, Level: obs.Debug, Role: "hu", Tag: obs.TagData, Msg: "noisy pull"})
+	srv.PushLog(obs.Record{Seq: 3, At: 1002, Level: obs.Warn, Role: "hu", Tag: obs.TagProbe, Msg: "probe retry"})
+
+	conn, _, err := dialTestWS(t, ts, "")
+	if err != nil {
+		t.Fatalf("dial WS: %v", err)
+	}
+	defer conn.Close()
+
+	readLogsMsg := func(timeout time.Duration, pred func(LogsMessage) bool) LogsMessage {
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(deadline)
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("read WS waiting for logs: %v", err)
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			var lm LogsMessage
+			if err := json.Unmarshal(data, &lm); err == nil && lm.Type == "logs" {
+				if pred == nil || pred(lm) {
+					return lm
+				}
+			}
+		}
+		t.Fatalf("timed out waiting for logs message")
+		return LogsMessage{}
+	}
+
+	// Initial backlog arrives with append:false and only the 2 non-filtered entries.
+	backlog := readLogsMsg(2*time.Second, func(lm LogsMessage) bool { return !lm.Append })
+	if len(backlog.Entries) != 2 || backlog.Entries[0].Seq != 1 || backlog.Entries[1].Seq != 3 {
+		t.Fatalf("unexpected log backlog: %+v", backlog.Entries)
+	}
+
+	// Push live error log -> arrives batched with append:true.
+	srv.PushLog(obs.Record{Seq: 4, At: 2000, Level: obs.Error, Role: "hu", Tag: obs.TagPXC, Msg: "dial failed"})
+	live := readLogsMsg(2*time.Second, func(lm LogsMessage) bool { return lm.Append })
+	foundSeq4 := false
+	for _, e := range live.Entries {
+		if e.Seq == 4 && e.Level == "error" && e.Tag == obs.TagPXC && e.Msg == "dial failed" {
+			foundSeq4 = true
+		}
+	}
+	if !foundSeq4 {
+		t.Fatalf("live append batch missing seq=4: %+v", live.Entries)
+	}
+
+	// clearLogs command clears ring and broadcasts empty append:false.
+	if err := conn.WriteJSON(map[string]any{"cmd": "clearLogs"}); err != nil {
+		t.Fatal(err)
+	}
+	cleared := readLogsMsg(2*time.Second, func(lm LogsMessage) bool { return !lm.Append && len(lm.Entries) == 0 })
+	if len(cleared.Entries) != 0 {
+		t.Fatalf("expected empty logs after clearLogs: %+v", cleared)
+	}
+}
+
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)

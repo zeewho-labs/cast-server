@@ -16,6 +16,7 @@ import {
   type CastStatus,
   type CastTelemetry,
   type ServerErrorMsg,
+  type ServerLogsMsg,
   type ServerMetrics,
   type ServerStateMsg,
 } from '../lib/protocol';
@@ -706,7 +707,7 @@ function connectWebSocket(isExplicitRetry: boolean): void {
 
 function handleJsonMessage(raw: string): void {
   try {
-    const msg = JSON.parse(raw) as ServerStateMsg | ServerErrorMsg;
+    const msg = JSON.parse(raw) as ServerStateMsg | ServerErrorMsg | ServerLogsMsg;
     if (msg.type === 'state') {
       const prevRunning = lastServerState?.running ?? false;
       lastServerState = msg;
@@ -724,6 +725,12 @@ function handleJsonMessage(raw: string): void {
         needsReconfigure = true;
       }
       self.postMessage({ type: 'state', state: msg });
+    } else if (msg.type === 'logs') {
+      self.postMessage({
+        type: 'logs',
+        entries: Array.isArray(msg.entries) ? msg.entries : [],
+        append: Boolean(msg.append),
+      });
     } else if (msg.type === 'error' && msg.message) {
       self.postMessage({ type: 'error', message: msg.message, retryable: false });
     }
