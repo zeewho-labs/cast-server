@@ -115,10 +115,14 @@ import (
 	"unsafe"
 )
 
-func runTray(ctx context.Context, cancel context.CancelFunc, cfg trayConfig) {
+func init() {
+	// AppKit (NSApplication / NSStatusBar) must run on OS main thread (m=0).
+	// Pin goroutine 1 at init time before net.Listen or engine startup can
+	// migrate it to another OS thread.
 	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+}
 
+func runTray(ctx context.Context, cancel context.CancelFunc, cfg trayConfig) {
 	done := make(chan struct{})
 	defer close(done)
 
