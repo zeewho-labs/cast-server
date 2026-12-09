@@ -334,26 +334,39 @@ func TestHubBackpressureIDRCacheAndSessionEpoch(t *testing.T) {
 	}
 	hub.Unregister(late)
 
-	// Backpressure: flood 20 non-IDR frames into unread slow client (cap 8) — must never block and must drop excess.
-	for i := 0; i < 20; i++ {
+	// Backpressure: flood videoQueueCap+12 non-IDR frames into unread slow client — must never block and must drop excess.
+	const overflowFrames = 12
+	for i := 0; i < videoQueueCap+overflowFrames; i++ {
 		hub.BroadcastFrame(nonIDR, int64(4000+i*1000), false, false)
 	}
 	if len(slow.videoCh) != videoQueueCap {
 		t.Fatalf("slow queue len = %d, want %d", len(slow.videoCh), videoQueueCap)
 	}
-	if slow.DroppedFrames() != 12 {
-		t.Fatalf("slow dropped = %d, want 12", slow.DroppedFrames())
+	if slow.DroppedFrames() != overflowFrames {
+		t.Fatalf("slow dropped = %d, want %d", slow.DroppedFrames(), overflowFrames)
 	}
 
-	// Sending a fresh IDR while queue is full must drain the 8 stale frames and deliver the fresh IDR.
+	// Once a P-frame was dropped, even if one slot frees up, further non-IDR frames
+	// of the broken GOP must be skipped until a fresh IDR restores reference state.
+	<-slow.videoCh
+	hub.BroadcastFrame(nonIDR, 88888, false, false)
+	if len(slow.videoCh) != videoQueueCap-1 {
+		t.Fatalf("broken GOP P-frame should be skipped while waiting for IDR, queue len = %d", len(slow.videoCh))
+	}
+	if slow.DroppedFrames() != overflowFrames+1 {
+		t.Fatalf("slow dropped = %d, want %d", slow.DroppedFrames(), overflowFrames+1)
+	}
+
+	// Sending a fresh IDR must drain stale queued frames and deliver a self-contained
+	// recovery IDR carrying FlagIDR | FlagStreamReset.
 	hub.BroadcastFrame(idr, 99999, true, false)
 	if len(slow.videoCh) != 1 {
 		t.Fatalf("after IDR drain queue len = %d, want 1", len(slow.videoCh))
 	}
 	fresh := <-slow.videoCh
 	hf, _, _ := DecodeVideoAU(fresh.payload)
-	if hf.TsUs != 99999 || hf.Flags&FlagIDR == 0 {
-		t.Fatalf("expected fresh IDR ts=99999, got %+v", hf)
+	if hf.TsUs != 99999 || hf.Flags&(FlagIDR|FlagStreamReset) != (FlagIDR|FlagStreamReset) {
+		t.Fatalf("expected fresh recovery IDR ts=99999 with IDR|StreamReset, got %+v", hf)
 	}
 
 	// ClearCache on stop/reset must prevent new tabs from receiving dead-session IDR.

@@ -69,9 +69,15 @@ let avccPtr = 0;
 let telemPtr = 0;
 let touchPtr = 0;
 
+// Extreme backpressure cap: never blind-drop P-frames on small Wi-Fi bursts
+// (dropping a single P-frame without waiting for an IDR corrupts H.264 DPB references).
+const MAX_DECODE_QUEUE = 12;
+const HW_FALLBACK_ERROR_THRESHOLD = 3;
+
 let renderer: VideoRenderer | null = null;
 let decoder: VideoDecoder | null = null;
 let preferredAccel: HardwareAcceleration = 'prefer-hardware';
+let hwConsecutiveErrors = 0;
 let needsReconfigure = true;
 
 let pendingFrame: VideoFrame | null = null;
@@ -194,6 +200,7 @@ function createDecoder(): VideoDecoder | null {
 
 function onDecodedFrame(frame: VideoFrame): void {
   decodedFrames++;
+  hwConsecutiveErrors = 0;
   if (lastIdrAvcc !== null) {
     lastIdrAvcc = null;
   }
@@ -253,9 +260,17 @@ function onDecoderError(_err: DOMException): void {
   dropPendingFrame(false);
   closeDecoder();
 
-  const switchedToSw = preferredAccel === 'prefer-hardware';
-  if (switchedToSw) {
-    preferredAccel = 'prefer-software';
+  let switchedToSw = false;
+  if (preferredAccel === 'prefer-hardware') {
+    hwConsecutiveErrors++;
+    // Only abandon hardware decoding when HW has never decoded a frame (unsupported
+    // GPU/profile) or fails repeatedly on consecutive streams without any output.
+    // A single mid-stream glitch/packet loss should reset the HW decoder, not
+    // permanently downgrade the session to software decoding.
+    if (decodedFrames === 0 || hwConsecutiveErrors >= HW_FALLBACK_ERROR_THRESHOLD) {
+      preferredAccel = 'prefer-software';
+      switchedToSw = true;
+    }
   }
 
   createDecoder();
@@ -330,15 +345,28 @@ function submitChunkToDecoder(
   if (!decoder || decoder.state !== 'configured') return false;
 
   const qSize = decoder.decodeQueueSize;
-  if (qSize > 6) {
-    wasm?.wasm_arm_idr_gate();
+  if (qSize > MAX_DECODE_QUEUE) {
     if (!isKeyframe) {
+      // Drop remaining P-frames of the lagged GOP cleanly by arming the IDR gate
+      // so we never feed delta frames with missing reference pictures.
+      wasm?.wasm_arm_idr_gate();
       droppedBackpressure++;
       return false;
     }
-  } else if (qSize > 2 && !isKeyframe) {
-    droppedBackpressure++;
-    return false;
+    // Fresh IDR arrived while decoder queue is heavily backed up: flush stale
+    // backlog and reconfigure immediately so playback snaps straight to live.
+    try {
+      decoder.reset();
+      decodeSubmitTimes.clear();
+      needsReconfigure = true;
+    } catch {
+      createDecoder();
+    }
+    if (!configureDecoderFromWasm()) {
+      wasm?.wasm_arm_idr_gate();
+      droppedBackpressure++;
+      return false;
+    }
   }
 
   try {

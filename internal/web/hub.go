@@ -12,8 +12,9 @@ import (
 
 const (
 	// videoQueueCap is the bounded per-client video frame channel capacity.
-	// Slow consumers drop stale non-IDR frames without ever blocking HU拉流.
-	videoQueueCap = 8
+	// Absorbs short Wi-Fi/TCP bursts without breaking H.264 P-frame reference chains,
+	// while still bounding memory and dropping lagged GOPs cleanly on slow consumers.
+	videoQueueCap = 24
 	// ctrlQueueCap is the bounded per-client control/metrics/pong channel capacity.
 	ctrlQueueCap = 32
 	// wsWriteTimeout caps slow/wedged socket writes so dead tabs clean up promptly.
@@ -21,10 +22,11 @@ const (
 )
 
 type wsMessage struct {
-	msgType   int
-	payload   []byte
-	isIDR     bool
-	droppable bool // metrics ticks can be dropped silently when ctrlCh is full
+	msgType         int
+	payload         []byte
+	recoveryPayload []byte // optional SPS+PPS+IDR with FlagStreamReset used when recovering a lagged client
+	isIDR           bool
+	droppable       bool // metrics ticks can be dropped silently when ctrlCh is full
 }
 
 // Client represents a single connected WebSocket tab/consumer.
@@ -35,6 +37,8 @@ type Client struct {
 	done    chan struct{}
 	once    sync.Once
 
+	videoMu       sync.Mutex
+	waitIDR       bool // set after dropping a non-IDR frame so broken P-frames are skipped until next IDR
 	droppedFrames atomic.Uint64
 }
 
@@ -63,47 +67,87 @@ func (c *Client) Close() {
 func (c *Client) DroppedFrames() uint64 { return c.droppedFrames.Load() }
 
 // sendVideo delivers an immutable binary video AU without blocking.
-// When the bounded cap-8 queue is full:
-//   - Non-IDR frames are dropped immediately (never stalling the producer).
-//   - IDR keyframes drain stale queued frames so a lagging client jumps straight
-//     to the fresh keyframe.
+// When the bounded queue overflows on a slow consumer:
+//   - Non-IDR frames set waitIDR=true and drop the rest of the broken GOP so the
+//     browser never decodes P-frames with missing H.264 reference pictures.
+//   - The next IDR drains any stale queued frames, clears waitIDR, and delivers
+//     the self-contained SPS+PPS+IDR recovery frame (with FlagStreamReset).
 func (c *Client) sendVideo(msg wsMessage) bool {
-	select {
-	case <-c.done:
-		return false
-	default:
-	}
+	c.videoMu.Lock()
+	defer c.videoMu.Unlock()
 
 	select {
-	case c.videoCh <- msg:
-		return true
 	case <-c.done:
 		return false
 	default:
 	}
 
 	if !msg.isIDR {
-		c.droppedFrames.Add(1)
-		return false
-	}
-
-	// Drain stale frames from the lagged GOP before enqueuing the fresh IDR.
-	for {
-		select {
-		case <-c.videoCh:
+		if c.waitIDR {
 			c.droppedFrames.Add(1)
+			return false
+		}
+		select {
+		case c.videoCh <- msg:
+			return true
+		case <-c.done:
+			return false
 		default:
-			goto enqueueIDR
+			c.waitIDR = true
+			c.droppedFrames.Add(1)
+			return false
 		}
 	}
 
-enqueueIDR:
+	// IDR frame: if client was waiting for IDR recovery, drain any stale backlog
+	// and deliver the recovery payload (SPS+PPS+IDR + FlagStreamReset).
+	if c.waitIDR {
+		c.waitIDR = false
+		c.drainVideoLocked()
+		out := msg
+		if len(msg.recoveryPayload) > 0 {
+			out.payload = msg.recoveryPayload
+		}
+		return c.enqueueVideoLocked(out)
+	}
+
 	select {
 	case c.videoCh <- msg:
 		return true
 	case <-c.done:
 		return false
 	default:
+	}
+
+	// Queue was full when a fresh IDR arrived: drain stale lagged frames and jump
+	// straight to the self-contained recovery IDR.
+	c.drainVideoLocked()
+	out := msg
+	if len(msg.recoveryPayload) > 0 {
+		out.payload = msg.recoveryPayload
+	}
+	return c.enqueueVideoLocked(out)
+}
+
+func (c *Client) drainVideoLocked() {
+	for {
+		select {
+		case <-c.videoCh:
+			c.droppedFrames.Add(1)
+		default:
+			return
+		}
+	}
+}
+
+func (c *Client) enqueueVideoLocked(msg wsMessage) bool {
+	select {
+	case c.videoCh <- msg:
+		return true
+	case <-c.done:
+		return false
+	default:
+		c.waitIDR = true
 		c.droppedFrames.Add(1)
 		return false
 	}
@@ -369,6 +413,7 @@ func (h *Hub) BroadcastFrame(au []byte, tsUs int64, isIDR bool, loopback bool) {
 	seq := h.seq
 	frame := EncodeVideoAU(flags, seq, tsUs, au)
 
+	var recoveryFrame []byte
 	if hasIDR {
 		cachedPayload := au
 		if (!hasSPS && len(h.cachedSPS) > 0) || (!hasPPS && len(h.cachedPPS) > 0) {
@@ -394,6 +439,7 @@ func (h *Hub) BroadcastFrame(au []byte, tsUs int64, isIDR bool, loopback bool) {
 			cacheFlags |= FlagLoopback
 		}
 		h.cachedIDR = EncodeVideoAU(cacheFlags, seq, tsUs, cachedPayload)
+		recoveryFrame = h.cachedIDR
 	}
 
 	clients := make([]*Client, 0, len(h.clients))
@@ -403,9 +449,10 @@ func (h *Hub) BroadcastFrame(au []byte, tsUs int64, isIDR bool, loopback bool) {
 	h.mu.Unlock()
 
 	msg := wsMessage{
-		msgType: websocket.BinaryMessage,
-		payload: frame,
-		isIDR:   hasIDR,
+		msgType:         websocket.BinaryMessage,
+		payload:         frame,
+		recoveryPayload: recoveryFrame,
+		isIDR:           hasIDR,
 	}
 	for _, c := range clients {
 		c.sendVideo(msg)

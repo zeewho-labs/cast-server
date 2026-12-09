@@ -204,7 +204,7 @@ export class VideoRenderer {
       this.ctx2d.drawImage(frame, 0, 0, w, h);
     }
 
-    if (this.auraCtx && nowMs - this.lastAuraSampleMs >= 500) {
+    if (this.auraCtx && nowMs - this.lastAuraSampleMs >= 1000) {
       this.lastAuraSampleMs = nowMs;
       this.sampleAura(frame);
     }
